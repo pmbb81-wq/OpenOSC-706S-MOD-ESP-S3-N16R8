@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "palette_revision": 1,
+  "layout": "cards",
+  "colors": {
+    "background": "#1C1411",
+    "foreground": "#F1E3D3",
+    "accent": "#E6A15C",
+    "grid": "#4B382F",
+    "channel1": "#F2C777",
+    "channel2": "#8EC5C0",
+    "panel": "#2A1E19",
+    "muted": "#B09A87",
+    "generator": "#E58F65",
+    "math": "#A7C957",
+    "reference": "#C9A0DC",
+    "cursor": "#F1E3D3"
+  },
+  "scope": [
+    { "id": "status" },
+    { "id": "waveform" },
+    { "id": "measurements" },
+    { "id": "reading" },
+    { "id": "unit" },
+    { "id": "icon" },
+    { "id": "parameters" },
+    { "id": "details" },
+    { "id": "preview" }
+  ],
+  "multimeter": [
+    { "id": "status" },
+    { "id": "waveform" },
+    { "id": "measurements" },
+    { "id": "reading" },
+    { "id": "unit" },
+    { "id": "icon" },
+    { "id": "parameters" },
+    { "id": "details" },
+    { "id": "preview" }
+  ],
+  "generator": [
+    { "id": "status" },
+    { "id": "waveform" },
+    { "id": "measurements" },
+    { "id": "reading" },
+    { "id": "unit" },
+    { "id": "icon" },
+    { "id": "parameters" },
+    { "id": "details" },
+    { "id": "preview" }
+  ]
+}

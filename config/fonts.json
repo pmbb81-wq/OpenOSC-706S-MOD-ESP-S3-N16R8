@@ -185,6 +185,7 @@
   },
   "localized": {
     "note": "Faces that draw translated text: ASCII and default_symbols plus every other character of locales/*.json that the face has; ideographs and CJK punctuation come from the CJK subset as their LVGL fallback. Each face keeps the line height and baseline of its ASCII set, so English layouts do not move.",
+    "resident_symbols": {"ui_14": "łś"},
     "faces": [
       "ui_11c",
       "ui_12",

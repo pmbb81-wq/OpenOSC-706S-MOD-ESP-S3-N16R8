@@ -298,7 +298,8 @@ bool DataAccess::selectDmmFunction(dmm::Function function) { // Also while off: 
         !dmm_.selectFunction(physical, meter_.latest(), Board::milliseconds() + waitMs, dmmActivatedAtUs_)) return false;
     meter_.thermocouple(thermocouple, timeUs_);
     // Accepted (a refusal above changes nothing): the statistics period starts with this function.
-    meter_.restart(function, timeUs_ + (uint64_t(dmm::FunctionSelector::DeadlineMs) + waitMs) * 1000);
+    meter_.restart(function == dmm::Function::VoltageAcVfc ? dmm::Function::VoltageAc : function,
+                   timeUs_ + (uint64_t(dmm::FunctionSelector::DeadlineMs) + waitMs) * 1000);
     return true;
 }
 bool DataAccess::pressDmmRange() {

@@ -2,9 +2,13 @@
 #include "openosc/instrument/mode.hpp"
 
 namespace openosc {
-// MODE tap: alternate Scope and DMM. From the generator, return to Scope.
+// MODE tap cycles DMM -> Scope -> Generator -> DMM.
 constexpr MeasurementMode nextMode(MeasurementMode mode) {
-    return mode == MeasurementMode::Oscilloscope ? MeasurementMode::Multimeter : MeasurementMode::Oscilloscope;
+    switch (mode) {
+    case MeasurementMode::Multimeter: return MeasurementMode::Oscilloscope;
+    case MeasurementMode::Oscilloscope: return MeasurementMode::Generator;
+    default: return MeasurementMode::Multimeter;
+    }
 }
 // MODE hold: open the generator from Scope or DMM. From the generator, open DMM.
 constexpr MeasurementMode heldMode(MeasurementMode mode) {

@@ -1,3 +1,4 @@
+#include "openosc/ui/components/meter_style.hpp"
 #include "openosc/ui/settings/properties.hpp"
 #include "openosc/acquisition/record_depths.hpp"
 #include "openosc/platform/idle_policy.hpp"
@@ -14,7 +15,8 @@
 namespace openosc::ui {
 namespace {
 using Action = SettingsAction;
-constexpr uint32_t Backlight[] = {0, 30, 60, 120};
+constexpr uint32_t ClockDelays[] = {0, 30, 60, 120};
+constexpr auto &Backlight = IdleSettings::BacklightChoices;
 constexpr unsigned BacklightCount = sizeof Backlight / sizeof *Backlight;
 constexpr unsigned DimCount = sizeof IdleSettings::DimLevels / sizeof *IdleSettings::DimLevels;
 constexpr unsigned OffCount = sizeof IdleSettings::OffChoices / sizeof *IdleSettings::OffChoices;
@@ -48,11 +50,6 @@ unsigned shortcutIndex(ScopeKeys::Shortcut shortcut) {
 bool tooltipRow(Action action) { return action >= Action::TooltipUsage && action <= Action::TooltipAdvisory; }
 Tooltip tooltipOf(Action action) { return Tooltip(unsigned(action) - unsigned(Action::TooltipUsage)); }
 static_assert(unsigned(Action::TooltipAdvisory) - unsigned(Action::TooltipUsage) + 1 == Tooltips::Optional);
-// Settings > Display > Adjustment pop-ups (GitHub #418): Off, DMM, Scope, Both, a bit per screen, named and
-// ordered as Measurement wake's choices.
-constexpr unsigned AdjustmentMeter = 1, AdjustmentScope = 2, AdjustmentScreenCount = 4;
-static_assert(unsigned(IdleSettings::Wake::Meter) == AdjustmentMeter && unsigned(IdleSettings::Wake::Scope) == AdjustmentScope &&
-              unsigned(IdleSettings::Wake::Both) == (AdjustmentMeter | AdjustmentScope) && IdleSettings::WakeCount == AdjustmentScreenCount);
 unsigned long megahertz(uint32_t mode) { return (unsigned long)(RunModes[mode].coreHz / 1000000UL); }
 template <size_t N> unsigned indexOf(uint32_t value, const uint32_t (&choices)[N]) {
     for (unsigned i = 0; i < N; ++i) if (choices[i] == value) return i;
@@ -68,15 +65,14 @@ PropertyKind SettingsProperties::kind(unsigned row) const {
     if (entry.child != SettingsPage::Count) return PropertyKind::Page;
     if (CalibrationRows::handles(entry.action)) return calibration_.kind(entry.action);
     switch (entry.action) {
-    case Action::Brightness: case Action::BatteryGain: case Action::BatteryOffset: return PropertyKind::Number;
-    case Action::SwapChannels: case Action::MeterRememberFunction: case Action::KeepScopeZoom:
-    case Action::InvertScaleKeys: case Action::GeneratorReference: return PropertyKind::Toggle;
-    case Action::AdjustmentPopups: case Action::ShowFps: case Action::ClockIndicator: case Action::PanDirection: case Action::MenuLeftKey: case Action::MenuContrast: case Action::HoldTime:
+    case Action::ClockTime: case Action::Brightness: case Action::BatteryGain: case Action::BatteryOffset: return PropertyKind::Number;
+    case Action::SwapChannels: case Action::MeterRememberFunction: case Action::HighVoltageWarning: case Action::KeepScopeZoom: return PropertyKind::Toggle;
+    case Action::ShowFps: case Action::ClockIndicator: case Action::PanDirection: case Action::MenuLeftKey: case Action::MenuContrast: case Action::HoldTime:
     case Action::BatteryDisplay: case Action::RunProfile: case Action::BufferSize:
+    case Action::ClockZone: case Action::ClockSaver: case Action::SaverStyle: case Action::ClockFont: case Action::ClockSize: case Action::ClockColor: case Action::WeatherColor: case Action::WeatherSpeed:
     case Action::BacklightTimeout: case Action::BacklightIdleLevel: case Action::PowerOffTimeout: case Action::MeasurementWake:
     case Action::GeneratorStartup: case Action::UsbController: case Action::Interleave:
-    case Action::AutoKey: case Action::AutoOffset: case Action::ResetHold: case Action::ShortcutHold: case Action::MeterReadingSize: case Action::Language:
-        return PropertyKind::Choice;
+    case Action::AutoKey: case Action::ResetHold: case Action::ShortcutHold: case Action::MeterReadingSize: case Action::Language: return PropertyKind::Choice;
     case Action::TooltipCritical: return PropertyKind::Info; // Always on: nothing to choose.
     default: return tooltipRow(entry.action) ? PropertyKind::Choice : PropertyKind::Action;
     }
@@ -87,17 +83,22 @@ unsigned SettingsProperties::options(unsigned row) const {
     switch (action(row)) {
     case Action::Language: return i18n::languageCount();
     case Action::ShowFps: return 3;
-    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterReadingSize:
-    case Action::MeterRememberFunction: return 2;
-    case Action::AdjustmentPopups: return AdjustmentScreenCount;
-    case Action::PanDirection: case Action::MenuLeftKey: case Action::KeepScopeZoom: case Action::InvertScaleKeys: case Action::GeneratorReference:
-    case Action::AutoOffset: return 2;
+    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterReadingSize: case Action::MeterRememberFunction: case Action::HighVoltageWarning: return 2;
+    case Action::PanDirection: case Action::MenuLeftKey: case Action::KeepScopeZoom: return 2;
     case Action::MenuContrast: return MenuContrastCount;
     case Action::HoldTime: return 3;
     case Action::BatteryDisplay: return 3;
     case Action::RunProfile: return RunModeCount;
     case Action::BufferSize: return scope::RecordBudget::StepCount;
+    case Action::SaverStyle: return unsigned(Preferences::SaverStyle::Count);
+    case Action::ClockZone: return Preferences::ClockZoneCount;
+    case Action::ClockFont: return IdleSettings::ClockFontCount;
+    case Action::ClockSize: return IdleSettings::ClockSizeCount;
+    case Action::ClockColor: return Preferences::ClockColorCount;
+    case Action::WeatherColor: return Preferences::ClockColorCount + 1;
+    case Action::WeatherSpeed: return Preferences::WeatherSpeedCount;
     case Action::BacklightTimeout: return BacklightCount;
+    case Action::ClockSaver: return sizeof ClockDelays / sizeof *ClockDelays;
     case Action::BacklightIdleLevel: return DimCount;
     case Action::PowerOffTimeout: return OffCount;
     case Action::MeasurementWake: return IdleSettings::WakeCount;
@@ -117,13 +118,10 @@ unsigned SettingsProperties::option(unsigned row) const {
     case Action::ShowFps: return prefs_.showFps;
     case Action::ClockIndicator: return prefs_.clockIndicator;
     case Action::MeterReadingSize: return prefs_.meter.largeReading;
+    case Action::HighVoltageWarning: return prefs_.meter.highVoltageWarning;
     case Action::MeterRememberFunction: return prefs_.meterRememberFunction;
     case Action::KeepScopeZoom: return prefs_.scope.keys.keepZoom;
-    case Action::InvertScaleKeys: return prefs_.scope.keys.invertScale;
-    case Action::AutoOffset: return prefs_.scope.keys.keepOffset;
-    case Action::GeneratorReference: return prefs_.generatorReference != 0;
     case Action::SwapChannels: return prefs_.swapChannels;
-    case Action::AdjustmentPopups: return (prefs_.scopeAdjustmentPopups ? AdjustmentScope : 0) | (prefs_.meterAdjustmentPopups ? AdjustmentMeter : 0);
     case Action::PanDirection: return prefs_.panReverse;
     case Action::MenuLeftKey: return prefs_.menuLeftStep;
     case Action::MenuContrast: return unsigned(prefs_.menuContrast);
@@ -131,6 +129,14 @@ unsigned SettingsProperties::option(unsigned row) const {
     case Action::BatteryDisplay: return prefs_.batteryDisplay;
     case Action::RunProfile: return activeRunMode_ < RunModeCount ? activeRunMode_ : prefs_.scope.runMode;
     case Action::BufferSize: return indexOf(prefs_.scope.recordPoints, scope::RecordBudget::Steps);
+    case Action::ClockSaver: return indexOf(prefs_.idle.clockSaverSeconds, ClockDelays);
+    case Action::SaverStyle: return unsigned(prefs_.saverStyle);
+    case Action::ClockZone: return prefs_.clockZone;
+    case Action::ClockFont: return prefs_.idle.clockFont;
+    case Action::ClockSize: return prefs_.idle.clockSize;
+    case Action::ClockColor: return prefs_.clockColor;
+    case Action::WeatherColor: return prefs_.weatherColor;
+    case Action::WeatherSpeed: return prefs_.weatherSpeed;
     case Action::BacklightTimeout: return indexOf(prefs_.idle.backlightSeconds, Backlight);
     case Action::BacklightIdleLevel: return indexOf(prefs_.idle.dimPercent, IdleSettings::DimLevels);
     case Action::PowerOffTimeout: return indexOf(prefs_.idle.powerOffMinutes, IdleSettings::OffChoices); // An old value: none.
@@ -154,11 +160,9 @@ void SettingsProperties::optionName(unsigned row, unsigned index, char *output, 
     case Action::PanDirection: text(index ? TextId::PanMoveWaveform : TextId::PanMoveView); break;
     case Action::MeterReadingSize: text(index ? TextId::ReadingLarge : TextId::ReadingNormal); break;
     case Action::MenuLeftKey: text(index ? TextId::LeftKeyStep : TextId::Back); break;
-    case Action::AutoOffset: text(index ? TextId::AutoOffsetKeepZero : TextId::Auto); break;
     case Action::MenuContrast: text(MenuContrastNames[index % MenuContrastCount]); break;
-    case Action::AdjustmentPopups: text(IdleSettings::WakeNames[index % AdjustmentScreenCount]); break;
-    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterRememberFunction:
-    case Action::KeepScopeZoom: case Action::InvertScaleKeys: case Action::GeneratorReference: case Action::TooltipUsage: case Action::TooltipUnavailable: case Action::TooltipProgress:
+    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterRememberFunction: case Action::HighVoltageWarning: case Action::KeepScopeZoom:
+    case Action::TooltipUsage: case Action::TooltipUnavailable: case Action::TooltipProgress:
     case Action::TooltipDone: case Action::TooltipAdvisory: text(index ? TextId::On : TextId::Off); break;
     case Action::HoldTime: { static constexpr const char *holds[] = {"1 s", "1.5 s", "2 s"}; std::snprintf(output, capacity, "%s", holds[index % 3]); break; }
     case Action::RunProfile: {
@@ -173,7 +177,31 @@ void SettingsProperties::optionName(unsigned row, unsigned index, char *output, 
         i18n::format<TextId::TotalPoints>(output, capacity, points);
         break;
     }
-    case Action::BacklightTimeout: seconds(Backlight[index % BacklightCount], "s", output, capacity); break;
+    case Action::SaverStyle: text(index == unsigned(Preferences::SaverStyle::Matrix) ? TextId::SaverMatrix : TextId::SaverClockWeather); break;
+    case Action::ClockZone:
+        if (index == Preferences::CompanionZone) text(TextId::SettingsClockZoneCompanion);
+        else std::snprintf(output, capacity, "%s", index == Preferences::UtcZone ? "UTC" : "CET/CEST");
+        break;
+    case Action::ClockFont: std::snprintf(output, capacity, "%s", MeterStyles::faceName(index)); break;
+    case Action::ClockSize: std::snprintf(output, capacity, "%u px", IdleSettings::ClockSizes[index % IdleSettings::ClockSizeCount]); break;
+    case Action::WeatherColor:
+        if (!index) text(TextId::AppearanceDefault);
+        else std::snprintf(output, capacity, "%s", Preferences::ClockColors[(index - 1) % Preferences::ClockColorCount].name);
+        break;
+    case Action::WeatherSpeed:
+        std::snprintf(output, capacity, "%u px/s", Preferences::WeatherSpeeds[index % Preferences::WeatherSpeedCount]);
+        break;
+    case Action::ClockColor:
+        std::snprintf(output, capacity, "%s", Preferences::ClockColors[index % Preferences::ClockColorCount].name);
+        break;
+    case Action::BacklightTimeout: {
+        const auto delay = Backlight[index % BacklightCount];
+        if (delay >= 3600) seconds(delay / 3600, "h", output, capacity);
+        else if (delay >= 60) seconds(delay / 60, "min", output, capacity);
+        else seconds(delay, "s", output, capacity);
+        break;
+    }
+    case Action::ClockSaver: seconds(ClockDelays[index % (sizeof ClockDelays / sizeof *ClockDelays)], "s", output, capacity); break;
     case Action::BacklightIdleLevel:
         if (IdleSettings::DimLevels[index % DimCount]) std::snprintf(output, capacity, "%lu%%", (unsigned long)IdleSettings::DimLevels[index % DimCount]);
         else text(TextId::Off);
@@ -255,7 +283,6 @@ void SettingsProperties::value(unsigned row, char *output, size_t capacity) cons
             i18n::format<TextId::AdcCodes>(output, capacity, number);
         }
         break;
-    case Action::MeasureInterleave: if (interleave_.measuring) text(TextId::Measuring); else if (capacity) *output = 0; break; // ZT706S.
     case Action::UsbController: { // The choice, and with Enabled or Auto whether the clock that runs allows it.
         const char *mode = tr(prefs_.usbController == Preferences::UsbAuto ? TextId::Auto : TextId::Enabled);
         if (!prefs_.usbController) text(TextId::Disabled);
@@ -265,6 +292,10 @@ void SettingsProperties::value(unsigned row, char *output, size_t capacity) cons
         else i18n::format<TextId::UsbOffOnHsi>(output, capacity, mode);
         break;
     }
+    case Action::ClockTime:
+        if (clockSet_) std::snprintf(output, capacity, "%02d:%02d", clockMinutes_ / 60, clockMinutes_ % 60);
+        else std::snprintf(output, capacity, "--:--");
+        return;
     case Action::BufferSize: case Action::BacklightTimeout: case Action::BacklightIdleLevel:
         if (option(row) < options(row)) optionName(row, option(row), output, capacity);
         else if (action(row) == Action::BufferSize) {
@@ -284,16 +315,10 @@ bool SettingsProperties::choose(unsigned row, unsigned index) {
     case Action::ShowFps: prefs_.showFps = index; break;
     case Action::ClockIndicator: prefs_.clockIndicator = index; break;
     case Action::MeterReadingSize: prefs_.meter.largeReading = index != 0; break;
+    case Action::HighVoltageWarning: prefs_.meter.highVoltageWarning = index != 0; break;
     case Action::MeterRememberFunction: prefs_.meterRememberFunction = index != 0; break;
     case Action::KeepScopeZoom: prefs_.scope.keys.keepZoom = index != 0; break;
-    case Action::InvertScaleKeys: prefs_.scope.keys.invertScale = index != 0; break;
-    case Action::AutoOffset: prefs_.scope.keys.keepOffset = index != 0; break;
-    case Action::GeneratorReference: prefs_.generatorReference = index != 0; break;
     case Action::SwapChannels: prefs_.swapChannels = index; break;
-    case Action::AdjustmentPopups:
-        prefs_.scopeAdjustmentPopups = index & AdjustmentScope;
-        prefs_.meterAdjustmentPopups = index & AdjustmentMeter;
-        break;
     case Action::PanDirection: prefs_.panReverse = index; break;
     case Action::MenuLeftKey: prefs_.menuLeftStep = index != 0; break;
     case Action::MenuContrast: prefs_.menuContrast = MenuContrast(index); break;
@@ -301,6 +326,14 @@ bool SettingsProperties::choose(unsigned row, unsigned index) {
     case Action::BatteryDisplay: prefs_.batteryDisplay = index; break;
     case Action::RunProfile: prefs_.scope.runMode = index; break;
     case Action::BufferSize: prefs_.scope.recordPoints = scope::RecordBudget::Steps[index]; break;
+    case Action::ClockSaver: prefs_.idle.clockSaverSeconds = uint8_t(ClockDelays[index]); break;
+    case Action::SaverStyle: prefs_.saverStyle = Preferences::SaverStyle(index); break;
+    case Action::ClockZone: prefs_.clockZone = uint8_t(index); break;
+    case Action::ClockFont: prefs_.idle.clockFont = uint8_t(index); break;
+    case Action::ClockSize: prefs_.idle.clockSize = uint8_t(index); break;
+    case Action::ClockColor: prefs_.clockColor = uint8_t(index); break;
+    case Action::WeatherColor: prefs_.weatherColor = uint8_t(index); break;
+    case Action::WeatherSpeed: prefs_.weatherSpeed = uint8_t(index); break;
     case Action::BacklightTimeout: prefs_.idle.backlightSeconds = Backlight[index]; break;
     case Action::BacklightIdleLevel: prefs_.idle.dimPercent = IdleSettings::DimLevels[index]; break;
     case Action::PowerOffTimeout: prefs_.idle.powerOffMinutes = IdleSettings::OffChoices[index]; break;
@@ -321,6 +354,7 @@ bool SettingsProperties::choose(unsigned row, unsigned index) {
 void SettingsProperties::adjust(unsigned row, int direction) {
     if (CalibrationRows::handles(action(row))) { calibration_.adjust(action(row), direction); return; }
     const auto field = action(row);
+    if (field == Action::ClockTime) { setNumber(row, clockMinutes_ + direction); return; }
     if (field == Action::BatteryGain || field == Action::BatteryOffset) {
         using Gauge = power::BatteryGauge;
         const bool offset = field == Action::BatteryOffset;
@@ -337,11 +371,13 @@ void SettingsProperties::adjust(unsigned row, int direction) {
 }
 // Battery gain: 0.1 % a step, 1 % on Up/Down; offset: 5 mV a step, 50 mV on Up/Down.
 int SettingsProperties::coarseStep(unsigned row) const {
+    if (action(row) == Action::ClockTime) return 60;
     return action(row) == Action::BatteryGain || action(row) == Action::BatteryOffset ? 10 : 1;
 }
 int32_t SettingsProperties::number(unsigned row) const {
     if (CalibrationRows::handles(action(row))) return calibration_.number(action(row));
     switch (action(row)) {
+    case Action::ClockTime: return clockMinutes_;
     case Action::Brightness: return int32_t(prefs_.brightness);
     case Action::BatteryGain: return prefs_.batteryGainPermille;
     case Action::BatteryOffset: return prefs_.batteryOffsetMv;
@@ -352,6 +388,9 @@ void SettingsProperties::setNumber(unsigned row, int32_t value) {
     if (CalibrationRows::handles(action(row))) { calibration_.setNumber(action(row), value); return; }
     using Gauge = power::BatteryGauge;
     switch (action(row)) {
+    case Action::ClockTime:
+        clockMinutes_ = int16_t((value % 1440 + 1440) % 1440);
+        break;
     case Action::Brightness:
         prefs_.brightness = uint32_t(value);
         break;

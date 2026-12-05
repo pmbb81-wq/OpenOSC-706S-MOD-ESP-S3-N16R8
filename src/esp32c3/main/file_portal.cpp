@@ -157,6 +157,41 @@ Status upload(httpd_req_t *req, Session &session, size_t left) {
 }
 }
 
+esp_err_t applyLcdTheme(httpd_req_t *req, FileMailbox &mailbox, const char *json) {
+    Session session(mailbox);
+    auto result = Status::Ok;
+    if (!json) result = session.call(Operation::ThemeDefault);
+    else {
+        const auto size = std::strlen(json);
+        uint8_t length[4];
+        put32(length, size);
+        result = session.call(Operation::ThemeUpload, length, sizeof length);
+        if (result == Status::Ok)
+            result = session.call(Operation::Write, reinterpret_cast<const uint8_t *>(json), size);
+        if (result == Status::Ok) result = session.call(Operation::ThemeCommit);
+    }
+    if (result != Status::Ok) return error(req, result);
+    httpd_resp_set_status(req, "303 See Other");
+    httpd_resp_set_hdr(req, "Location", "/themes?saved=1");
+    return httpd_resp_send(req, nullptr, 0);
+}
+
+esp_err_t lcdBrightness(httpd_req_t *req, FileMailbox &mailbox, const uint8_t *value) {
+    mailbox.active(true);
+    Frame reply{};
+    const auto ok = mailbox.call(Operation::LcdBrightness, value, value ? 1 : 0, reply);
+    mailbox.active(false);
+    if (!ok || reply.size < 2) return error(req, Status::Busy);
+    const auto result = Status(reply.data[1]);
+    if (result != Status::Ok) return error(req, result);
+    if (reply.size != 3 || reply.data[2] < 10 || reply.data[2] > 100) return error(req, Status::Io);
+    char current[4];
+    std::snprintf(current, sizeof current, "%u", unsigned(reply.data[2]));
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, current);
+}
+
 esp_err_t serveFiles(httpd_req_t *req, FileMailbox &mailbox) {
     char action[16];
     if (httpd_req_get_hdr_value_str(req, "X-OpenOSC-Operation", action, sizeof action) != ESP_OK)

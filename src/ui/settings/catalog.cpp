@@ -24,24 +24,22 @@ constexpr SettingsEntry display[] = {
     {TextId::SettingsPanDirection, Action::PanDirection},
     {TextId::SettingsLeftKeyInMenus, Action::MenuLeftKey},
     {TextId::SettingsSwapCh1Ch2, Action::SwapChannels}, // The Scope view's channel labels, colours and slots (plot::ChannelView).
-    {TextId::SettingsAdjustmentPopups, Action::AdjustmentPopups}, // Scope and DMM pop-ups (GitHub #395, #418).
     {TextId::SettingsScopeShortcuts, Action::None, Page::ScopeKeys},
     {TextId::SettingsGeneratorLayout, Action::GeneratorLayout},
     {TextId::SettingsTooltips, Action::None, Page::Tooltips},
     {TextId::SettingsMenuContrast, Action::MenuContrast}, // Menus black with white text (GitHub #44), next to the theme.
     {TextId::SettingsAppearance, Action::None, Page::Appearance},
     {TextId::SettingsReadingDigitsSize, Action::MeterReadingSize},
+    {TextId::SettingsHighVoltageWarning, Action::HighVoltageWarning},
     {TextId::SettingsDmmRememberFunction, Action::MeterRememberFunction},
     {TextId::Back, Action::Back},
 };
 // AUTO and the F2/F4 holds on the Scope waveform screen (ScopeKeys, issue #96).
 constexpr SettingsEntry scopeKeys[] = {
     {TextId::SettingsAutoKey, Action::AutoKey},
-    {TextId::SettingsAutoOffset, Action::AutoOffset},
     {TextId::SettingsF2Hold, Action::ResetHold},
     {TextId::SettingsF4Hold, Action::ShortcutHold},
     {TextId::SettingsKeepScopeZoom, Action::KeepScopeZoom},
-    {TextId::SettingsInvertScaleKeys, Action::InvertScaleKeys},
     {TextId::Back, Action::Back},
 };
 // The transient notices each kind of Tooltip shows (GitHub #108); critical ones always show.
@@ -95,12 +93,20 @@ constexpr SettingsEntry selectablePerformance[] = {
 };
 constexpr SettingsEntry power[] = {
     {TextId::SettingsBacklightTimeout, Action::BacklightTimeout},
+    {TextId::SettingsClockSaver, Action::ClockSaver},
+    {TextId::SettingsSaverStyle, Action::SaverStyle},
+    {TextId::SettingsClockTime, Action::ClockTime},
+    {TextId::SettingsClockZone, Action::ClockZone},
+    {TextId::SettingsClockFont, Action::ClockFont},
+    {TextId::SettingsClockSize, Action::ClockSize},
+    {TextId::SettingsClockColor, Action::ClockColor},
+    {TextId::SettingsWeatherColor, Action::WeatherColor},
+    {TextId::SettingsWeatherSpeed, Action::WeatherSpeed},
     {TextId::SettingsIdleBacklight, Action::BacklightIdleLevel},
     {TextId::SettingsAutoPowerOff, Action::PowerOffTimeout},
     {TextId::SettingsWakeOnMeasurement, Action::MeasurementWake}, // GitHub #169: DMM changes, Scope triggers.
     {TextId::SettingsPowerOffHold, Action::HoldTime},
     {TextId::SettingsGeneratorAtStartup, Action::GeneratorStartup},
-    {TextId::SettingsGeneratorReference, Action::GeneratorReference}, // GitHub #362: the automatic 1 kHz square.
     {TextId::SettingsBatteryGain, Action::BatteryGain},     // The battery display trim (GitHub #107).
     {TextId::SettingsBatteryOffset, Action::BatteryOffset},
     {TextId::Back, Action::Back},
@@ -115,7 +121,7 @@ constexpr SettingsEntry calibration[] = {
     {TextId::SettingsUseFactoryZero, Action::FactoryZero},
     {TextId::Back, Action::Back},
 };
-// The ZT706S's (interleaved CH1): the same page with its service offset, set by hand or measured.
+// The ZT706S's (interleaved CH1): the same page with its service offset.
 constexpr SettingsEntry interleaveCalibration[] = {
     {TextId::SettingsHardwareZeroPwm, Action::CalibrateHardwareZero},
     {TextId::SettingsSoftwareZero, Action::CalibrateZero},
@@ -143,7 +149,6 @@ constexpr SettingsEntry interleave[] = {
     {TextId::SettingsOffset, Action::InterleaveOffset},
     {TextId::SettingsInForce, Action::InterleaveInForce},
     {TextId::SettingsSaved, Action::InterleaveSaved},
-    {TextId::SettingsStartMeasurement, Action::MeasureInterleave}, // GitHub #405: the offset measured on grounded CH1 and saved.
     {TextId::SettingsSave, Action::SaveInterleave},
     {TextId::Cancel, Action::CancelInterleave},
     {TextId::SettingsResetToFactory, Action::ResetInterleave},

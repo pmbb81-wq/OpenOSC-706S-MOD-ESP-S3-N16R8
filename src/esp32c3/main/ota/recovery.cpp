@@ -1,8 +1,8 @@
 #include "boot.hpp"
+#include "http_auth.hpp"
 #include "http_origin.hpp"
 #include "local_name.hpp"
 #include "network_identity.hpp"
-#include "partition_migration.hpp"
 #include "upload.hpp"
 #include "watchdog.hpp"
 #include "web_network.hpp"
@@ -22,17 +22,14 @@ namespace {
 constexpr char Page[] = R"html(
 <main>
 <form class="panel mode" method="post" action="/boot">
-<div><h3>ESP32-C3 Recovery</h3><p class="hint">Start the module application or install an application image.</p></div>
+<div><h3>ESP32 Recovery</h3><p class="hint">Start the module application or install an application image.</p></div>
 <button>Start module application</button>
 </form>
 <section aria-labelledby="firmware-heading">
-<h2 id="firmware-heading">ESP32-C3 Update</h2>
+<h2 id="firmware-heading">ESP32 Update</h2>
 <p class="hint">After an interrupted update, reconnect to the same Wi-Fi network and upload the module application again from this page.</p>
 )html";
-esp_err_t recoveryPage(httpd_req_t *req, bool unsafeTable) {
-    if (unsafeTable)
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
-                                   "Partition table verification failed. Follow the Wireless Module USB installation instructions.");
+esp_err_t recoveryPage(httpd_req_t *req) {
     if (web::begin(req) != ESP_OK || httpd_resp_sendstr_chunk(req, Page) != ESP_OK ||
         ota::updateControls(req, false) != ESP_OK || httpd_resp_sendstr_chunk(req, "</section></main>") != ESP_OK)
         return ESP_FAIL;
@@ -57,16 +54,12 @@ public:
             ota::clearWebNetwork();
             handoff_ = {};
         }
-        if (handoff_.mode != Mode::Off) {
-            const auto layout = ota::expandLegacyPartition();
-            if (layout == ota::PartitionMigration::Expanded) esp_restart(); // Reload IDF's partition cache.
-            unsafeTable_ = layout == ota::PartitionMigration::CannotBoot;
-        }
         nvs_handle_t nvs = 0;
         if (settingsReady) nvs_open(SettingsNamespace, NVS_READWRITE, &nvs);
         char ssid[SsidBytes + 1]{}, password[PasswordBytes + 1]{};
         const bool station = handoff_.mode == Mode::Station && nvs && savedStation(nvs, ssid, password);
         loadApPassword(nvs, apPassword_);
+        loadPortalPassword(nvs, portalPassword_);
         if (!forced) wifiPower_ = savedWifiPower(nvs);
         if (nvs) nvs_close(nvs);
         if (!networkName(name_) || esp_netif_init() != ESP_OK || esp_event_loop_create_default() != ESP_OK) return false;
@@ -82,13 +75,11 @@ public:
                route("/firmware", HTTP_POST) && route("/boot", HTTP_POST);
     }
     void recoverFromStartupFailure() {
-        if (unsafeTable_) return;
-        if (handoff_.mode != Mode::Off) ota::selectApplication();
-        esp_restart();
+        if (handoff_.mode != Mode::Off && ota::selectApplication()) esp_restart();
     }
     [[noreturn]] void run() {
         const auto started = xTaskGetTickCount();
-        bool waiting = !unsafeTable_ && handoff_.mode != Mode::Off;
+        bool waiting = handoff_.mode != Mode::Off;
         for (;;) {
             Watchdog::feed();
             if (waiting && xTaskGetTickCount() - started >= WebTimeout && !busy_.exchange(true)) {
@@ -152,10 +143,10 @@ private:
         ota::restartOnNetwork();
     }
     esp_err_t handle(httpd_req_t *req) {
+        if (!portalAuthorized(req, portalPassword_)) return portalChallenge(req);
         if (req->method == HTTP_GET)
-            return std::strcmp(req->uri, "/") ? ota::updateStatus(req, "recovery") : recoveryPage(req, unsafeTable_);
+            return std::strcmp(req->uri, "/") ? ota::updateStatus(req, "recovery") : recoveryPage(req);
         if (!httpSameOrigin(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid origin.");
-        if (unsafeTable_) return recoveryPage(req, true);
         if (busy_.exchange(true)) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Update already in progress.");
         const bool upload = !std::strcmp(req->uri, "/firmware");
         const auto result = upload && ota::uploadApplication(req) != ESP_OK ? ESP_FAIL :
@@ -167,11 +158,11 @@ private:
     Mode mode_ = Mode::Off;
     uint8_t wifiPower_ = DefaultWifiPower;
     char name_[ApNameBytes + 1]{}, apPassword_[PasswordBytes + 1]{};
+    char portalPassword_[PasswordBytes + 1]{};
     httpd_handle_t server_ = nullptr;
     esp_netif_t *pinnedStation_ = nullptr;
     LocalName localName_;
     std::atomic<bool> busy_{false};
-    bool unsafeTable_ = false;
 };
 }
 }
@@ -182,6 +173,9 @@ extern "C" void app_main() {
     if (!watchdog.registered()) esp_restart();
     const bool settingsReady = nvs_flash_init() == ESP_OK;
     static Recovery recovery;
-    if (!recovery.start(settingsReady)) recovery.recoverFromStartupFailure();
+    if (!recovery.start(settingsReady)) {
+        recovery.recoverFromStartupFailure();
+        esp_restart();
+    }
     recovery.run();
 }

@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define CPU_CLOCK               160000000U
+#define CPU_CLOCK               (CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ * 1000000U)
 #define IO_PORT_WRITE_CYCLES    2U
 #define DAP_SWD                 1
 #define DAP_JTAG                0

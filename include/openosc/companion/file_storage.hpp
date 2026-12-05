@@ -3,9 +3,11 @@
 #include "ff.h"
 
 namespace openosc::companion {
+using ThemeApply = files::Status (*)(void *, const char *);
+using LcdBrightness = files::Status (*)(void *, uint8_t *, bool);
 class FileStorage {
 public:
-    void admission(bool mayModify) { mayModify_ = mayModify; }
+    void admission(bool mayModify, void *owner, ThemeApply apply) { mayModify_ = mayModify; owner_ = owner; apply_ = apply; }
     bool expired(uint32_t now) const { return now - activity_ >= 8000; }
     bool close();
     void answer(const Frame &request, Frame &reply, uint32_t now);
@@ -16,6 +18,9 @@ private:
     Status readName(unsigned offset, Frame &reply) const;
     Status beginUpload(uint32_t bytes);
     Status finishUpload();
+    void *owner_ = nullptr;
+    ThemeApply apply_ = nullptr;
+    bool themeUpload_ = false;
     bool mayModify_ = false;
     bool openDirectory_ = false, download_ = false, upload_ = false, staged_ = false;
     uint32_t activity_ = 0, left_ = 0;
@@ -25,7 +30,7 @@ private:
     FILINFO entry_{};
     FIL file_{};
 };
-void serviceFileStorage(uint32_t now, bool mounted, bool mayModify);
+void serviceFileStorage(uint32_t now, bool mounted, bool mayModify, void *owner, ThemeApply apply, LcdBrightness brightness);
 bool suspendFileStorage();
 bool releaseFileStorage();
 void answerFileStorage(const Frame &request, Frame &reply, uint32_t now);

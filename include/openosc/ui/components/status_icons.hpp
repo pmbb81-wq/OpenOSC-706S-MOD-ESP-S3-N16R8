@@ -7,6 +7,7 @@ namespace openosc::ui {
 class StatusIcons {
 public:
     static constexpr int Width = 9, Height = 12;
+    static lv_obj_t *wifi(lv_obj_t *parent, int x, int y, uint32_t color);
     static lv_obj_t *usb(lv_obj_t *parent, int x, int y, uint32_t color);
     static lv_obj_t *generator(lv_obj_t *parent, int x, int y, uint32_t color);
 };

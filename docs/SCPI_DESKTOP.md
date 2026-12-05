@@ -3,134 +3,6 @@
 These commands work over USBTMC and the virtual COM port. The existing
 `WAV:PRE?` and `WAV:DATA?` commands retain their per-channel interface.
 
-## Capabilities
-
-`SYST:CAP?` returns a CSV line of `KEY=value` fields. The fields identify the board
-(`MODEL`), firmware version (`FW`), number of scope inputs (`CHAN`), maximum record
-depth (`REC`), generator driver (`GEN`), DMM count class (`DMM`), and interleave
-mode (`INTL`, `SEL` for selectable CH1 interleave or `AUTO` for timebase-driven
-interleave). `PAR=1` indicates parallel measurements. `UPL=1` and `INST=1`
-indicate firmware upload and installation over USB. Those commands require a USB
-session even when the capability query is sent over Wi-Fi.
-
-`DATA` and `CAL` are semicolon-separated lists. Data kinds include `WAVE`,
-`ENV`, `VIEW`, `MEAS`, `SPEC`, `BODE`, and `DEC`. `CONT`, `MENU`, `LOOKS`,
-and `BODECTL` advertise the menu, action, appearance, and Bode control commands.
-Both models list `INT` for interleave offset calibration alongside `ZERO` and `GAIN`.
-Clients should ignore keys and kinds they do not recognize.
-
-## Menu controls
-
-| Command | Result |
-| --- | --- |
-| `<menu>:CONT? <row>` | A choice replies with `index,"name"`. A number replies with its current integer value. |
-| `<menu>:CONT:OPT? <row>[,<start>]` | One page of choice names as `total,count,"name",...`. The index starts at zero. For another page, add `count` to the previous `start`. |
-| `<menu>:CONT <row>,<value>` | Commits an index or a number using the menu's limits and apply path. |
-| `ANAL:ACT <action>` | Runs `CENTERCHANNELS`, `RESETPAN`, `TRIGGERMIDPOINT`, `ARMSINGLE`, `SAVECSV`, or `SAVERAW`. |
-| `BODE:ACT <action>` | Runs `OPEN`, `RUN`, `STOP`, `SETUP`, `PLOT`, `RESULTS`, `SAVECSV`, or `EXIT`. |
-
-Use `DISP` for the Display menu, `CHAN1` and `CHAN2` for the Channel menu,
-`ACQ` for Acquisition, `MEAS` for Measurements, and `SYST:DMM` for the DMM.
-Bode Setup uses `BODE:CONT`. Layouts and colors use `ANAL:LAY`, `SOUR:LAY`,
-`SYST:DMM:LAY` and `ANAL:COL` in place of `<menu>:CONT` in the commands above.
-
-Unavailable rows in the active SCPI profile and writes blocked by an active
-instrument operation queue `-221`. A menu from an inactive profile queues
-`-113`. For example, `SYST:DMM:CONT? RANGE` requires DMM mode or parallel
-measurements.
-A device that started without a working display refuses menu writes,
-`ANAL:ACT` and `BODE:ACT` with `-221`. Menu queries remain available.
-A capture-changing write gives back the issuing session's waveform lease before
-applying the change. Other sessions retain their own leases.
-
-Before a Bode sweep captures its first point, USBTMC and the current CDC or
-Wireless Module session give back their waveform record leases. An interrupted
-waveform block keeps its announced length and queues `-230`.
-
-### Settings paths
-
-| Command | Result |
-| --- | --- |
-| `SYST:SET? "path"` | The current setting as a JSON number, Boolean, or string. |
-| `SYST:SET "path",value` | Applies one setting using the menu and `settings.json` validation. |
-| `SYST:SET:KEYS? "path"[,start]` | `total,count` followed by the paths under a group or the choices for a setting. Start at zero and advance by `count`. Pass `""` to list all supported paths. |
-
-For example, `SYST:SET "display.brightness",65` adjusts the backlight and
-`SYST:SET:KEYS? "display.language"` lists languages supported by this build.
-
-**Settings → Device → Power → 1 kHz reference** controls the automatic probe compensation signal
-while the scope is active and the manual generator output is off. The default is enabled, including
-for settings saved before this option was added. The instrument saves the choice during a normal
-shutdown or restart. Set `SYST:SET "generator.reference_output",OFF` to disable it. `OUTP ON` still
-drives the waveform selected in the generator.
-
-Changing `display.language` is available from the measurement screen or
-Settings. It returns `-221` while an instrument panel such as Channel is open.
-Changes to capture settings also return `-221` while a field is being edited
-in Channel or Acquisition. In browse mode, the panel uses the new capture
-settings for subsequent edits. Settings queries remain available when a device
-started without a working display, and writes return `-221`.
-
-## FFT and Bode data
-
-| Command | Result |
-| --- | --- |
-| `WAV:SPEC?` | The spectrum shown by the scope's FFT or FFT overlay view. The payload begins with `revision,CHANn,bins,binHz,peakHz,voltsPerCode,window,averaged` and LF, followed by `bins` float32 magnitudes in ADC codes, starting at DC. |
-| `BODE:STAT?` | `state,points,measured,sweep`. States are `IDLE`, `RUN`, `DONE`, `STOPPED`, and `FAILED`. The sweep ID starts at zero and changes when a sweep starts, including sweeps started at the instrument. |
-| `BODE:DATA?` | The same status fields and LF, followed by `measured` rows. Each row contains frequency in Hz, gain in dB, and phase in degrees as float32, then the point flags as uint32. |
-
-Both data queries return IEEE 488.2 definite-length blocks. All numbers after the
-ASCII header are little-endian. The trailing LF is outside the declared block.
-The data queries share the waveform preview and measurement workspace. A busy
-workspace returns `NAN` and queues `-200`. The snapshots remain stable while the
-next acquisition or Bode point is processed and require no waveform record lease.
-
-`WAV:SPEC?` returns `NAN` and queues `-221` until a usable FFT is displayed.
-`CHANn` identifies the physical input. `binHz` is the frequency spacing,
-`peakHz` is `NAN` when no peak was found, and `voltsPerCode` is zero when the
-input has no calibration. The window is `RECT`, `HANN`, `HAMMING`, or
-`BLACKMAN`. `averaged` counts the frames contributing to the displayed power mean,
-up to the selected averaging count. Choose Off, 4, 16 or 64 in **Analyze → Display →
-FFT → FFT averages**, or use `DISP:CONT FFTAVERAGE`. The selected count is stored
-as `plot.fft.averages` in the theme when averaging is on. Changes to the FFT input
-or view restart the mean. Repainting a held frame leaves the count unchanged.
-
-Enable **Analyze → Display → FFT → THD**, or send `DISP:CONT FFTTHD,1` to show
-the harmonic distortion of a resolved tone in **FFT** and **Y-T+FFT**. The
-readout gives the percentage and the measured range, from H2 through at most
-H5. It shows `THD --` when the displayed spectrum cannot support a reliable
-estimate. The option defaults to Off and is stored as `plot.fft.thd` in the
-theme when enabled. The readout follows the FFT window and averaging settings.
-With the Rectangular window, THD requires the fundamental to fall on an FFT bin.
-
-The Bode flags use the same bits as the CSV.
-The gain is valid when `flags & 0x3F7` is zero. Phase additionally requires
-`flags & 0x08` to be zero. Bit `0x400` marks an average with fewer valid records
-than requested.
-
-## Scope calibration
-
-These commands run the procedures from Settings > Device > Scope calibration. The client asks the
-user to prepare the inputs before starting. The instrument shows the regular calibration progress and
-outcome. Use `SYST:CAL:ABOR` to cancel from the client. The gain progress panel also has a Cancel row.
-See [Calibration](https://github.com/bve/OpenOSC/wiki/Calibration).
-
-Start from the oscilloscope measurement screen. A start returns `-221` if a menu or panel is open, a
-`SYST:KEY` press is in progress, or the instrument is calibrating, running Auto Setup or a Bode sweep,
-in USB Remote, shutting down, or entering Recovery. Scope settings are refused during zero or gain
-calibration. `*OPC?` waits for zero and interleave calibration. When gain calibration reaches `WAIT`,
-`REVIEW`, or `RETRY`, `*OPC?` can complete while the instrument waits for the client.
-
-| Command | Result |
-| --- | --- |
-| `SYST:CAL:ZERO HARD\|SOFT` | Hardware zero (both inputs grounded) or software zero (both disconnected). About 15 to 60 s. |
-| `SYST:CAL:GAIN <ch>,<V/div>,<V>` | Gain of one range: channel 1 or 2, the V/div at the input (20 mV to 10 V, the probe not included) and the reference at the probe tip (up to 400 V; units such as `mV` accepted). `-221` without a factory calibration. The span must be 40 to 110 codes (`-222`). It measures the grounded tip first, then waits (`WAIT`). |
-| `SYST:CAL:GAIN:PROC` | `WAIT`: the reference is on the tip, measure it (then `REVIEW` with the proposed gain). `RETRY`: the ground reading was refused, measure the ground again. `-221` in any other step. |
-| `SYST:CAL:GAIN:SAVE` | Keep the reviewed gain (`REVIEW` only, else `-221`). `SYST:CAL:ABOR` drops it. |
-| `SYST:CAL:INT` | Measure interleave offset with CH1 grounded and interleaving in RUN, CH2 off, and Auto trigger. ZT706S measures at 280 MHz and saves a single service offset. ZT703S saves an offset for the current timing. |
-| `SYST:CAL:ABOR` | Cancels a running calibration; nothing running, or only its restore of the settings left: no effect. |
-| `SYST:CAL:STAT?` | `kind,state,result,percent,run[,a,b,c]` for the last calibration started, also from the menu (`NONE` since power-on). `run` counts the calibrations begun since power-on (also a zero the meter refused itself, which then shows its reason): a client compares it with the value before its start to tell its run from the last one. `kind`: `NONE`, `HZERO`, `SZERO`, `GAIN`, `INT`. `state`: `IDLE`, `RUN`, or for a gain `WAIT`, `REVIEW` and `RETRY`. `result` while running: `RUN`; for zero and gain then `COMPLETE`, `BUSY` (refused: another operation), `CANCELLED`, `INPUT` (the input was not as asked), `UNCALIBRATED`, `TIMEOUT`, `IO`, `HARDWARE`, `RESTORE`, `SHADOWED` (hardware zero in force: software zero refused); for `INT` `MEASURED`, `NOTQUIET`, `RANGE`, `TIMEOUT`, `INTERRUPTED`, `CANCELLED`, `SAVE`, `CLIPPED`. Gain in `REVIEW` or `COMPLETE` adds the proposed gain, the gain in force before and the span in codes; `INT` `MEASURED` or `NOTQUIET` adds the offset and spread in codes and the core clock in MHz. |
-
 ## Waveform transfer
 
 | Command | Result |
@@ -154,11 +26,10 @@ the number of buckets in type 1. The bytes use the same vertical scaling
 and offset as the existing `WAV:DATA?` byte format. The last bucket may
 contain fewer samples.
 
-In RUN, each frame, preview or envelope query waits for a fresh acquisition.
-The instrument allows one second plus the configured record duration and the
-larger of one second or a quarter of that duration. Set the host read timeout
-above this limit, which can reach 251 seconds at the slowest timebase.
-If no new record arrives in time, the reply is `NAN` and the error queue reports `-230`.
+In RUN, each frame or envelope query waits for a fresh acquisition.
+Set the host read timeout above one second plus the configured record
+duration, up to 201 seconds on the slowest acquisition. If no new record
+arrives in that time, the reply is `NAN` and the error queue reports `-230`.
 In HOLD or after a completed Single, each query returns the held record.
 
 `WAV:VIEW?` prepares the min/max pairs in a small buffer and releases the source record
@@ -175,12 +46,6 @@ bytes, legacy exchange output bytes, SCPI input bytes, speed fallbacks, full req
 retries, aborted SCPI sessions, requests missing from the module's reply cache,
 streams saved for retry after a rate change, and confirmations requested at 500 kbaud before replay.
 Counters accumulate since the instrument started.
-
-`SYST:WIRE:RSSI?` returns the latest Wi-Fi and BLE receive levels in dBm, then the number of
-clients associated with the module in Access Point mode. In Station mode the Wi-Fi level is
-from the joined access point. In Access Point mode it is the weakest measured client.
-An unavailable level reads `NAN`. With the Wireless Module link off or unavailable,
-the reply is `NAN,NAN,0`. The client count is `0` outside Access Point mode.
 
 ## Grouped scope queries
 
@@ -214,12 +79,6 @@ already off is always accepted.
 An unknown `DMM:` command answers `-113`. Use `DMM:AUTO` for the DMM's automatic range and
 `AUToscale` for the scope's Auto Setup. In the scope profile `AUTO` is the short form of
 `AUToscale`. In the DMM profile it selects the DMM's automatic range, as it always has.
-
-By default, scope Auto Setup can move each channel's vertical 0 V reference to centre its waveform.
-`SYST:SET "scope.keys.keep_offset",ON` keeps the vertical 0 V position set for each channel while Auto Setup
-chooses V/div and time/div. This is **Keep 0 V** under **Settings → Display → Scope shortcuts →
-AUTO vertical offset**. Use `OFF` to restore the default **Auto** behaviour.
-With 0 V at or beyond a grid edge, part of a waveform may stay outside the visible plot.
 
 The profile is the one in force when parallel mode turns on. `*IDN?` keeps that identity
 (`DS1052` or `XDM1041`), and the unprefixed commands keep following it. A new session on
@@ -273,34 +132,13 @@ record and must not begin more than 0.5 s after it, so a held record of an earli
 0.5 s before the record. `duty_pct` never comes from the count. With the setting Off, the reply
 never contains `CNT`.
 
-## Multimeter voltage warning
-
-| Command | Units and choices |
-| --- | --- |
-| `SYST:DMM:CONT[?] WARNING` | `0` Off, `1` On |
-| `SYST:DMM:CONT[?] WARNDC` | DC threshold in V, 10 to 250 |
-| `SYST:DMM:CONT[?] WARNAC` | AC threshold in V, 10 to 250 |
-| `SYST:DMM:CONT[?] WARNCOLOR` | `0` Default, then the 16 named colors (`SYST:DMM:CONT:OPT? WARNCOLOR`) |
-
-These set the same values as **Measurement → Voltage warning**. The warning is enabled by
-default at 60 V DC and 30 V AC. In V DC or V AC, the yellow triangle appears when the magnitude
-reaches the threshold and clears below 95% of that threshold. OpenOSC HOLD and REL still use
-the live, absolute reading for the warning. An overload or the meter's own HOLD also shows the
-triangle in V and mV, as does the meter's own REL in V. A blank reading in the same function or
-a stale link retains the previous warning. The triangle keeps its colors in every theme. **Reading
-color** also changes the digits and their unit while the warning is active. **Default** uses the
-colors from the current appearance.
-
-The warning depends on the selected measurement function and data reported by the meter. Use a
-suitable measurement procedure to verify the absence of voltage.
-
 ## Multimeter temperature
 
 | Command | Units and choices |
 | --- | --- |
 | `SYST:DMM:TEMP:TYPE[?]` | Thermocouple type: `B`, `E`, `J`, `K`, `N`, `R`, `S` or `T` |
 | `SYST:DMM:TEMP:CJUN[?]` | Manual cold junction in °C, -50 to 100 in steps of 0.1, or `NONE` |
-| `SYST:DMM:TEMP:UNIT[?]` | `C` or `F` on the screen; readings over SCPI are always in °C |
+| `SYST:DMM:TEMP:UNIT[?]` | `C`, `F` or `K` on the screen; readings over SCPI are always in °C |
 
 These set the same values as **Measurement → Thermocouple type**, **Manual
 junction** and **Temp units** in the multimeter menu; a `CJUN` value or
@@ -349,6 +187,13 @@ confirmation and **Clear waveforms**, `MMEM:DEL` of a `CAPTURES` file returns `-
 The instrument saves screenshots as PNG. Use the filename from
 `MMEM:CAT? "SCREENSHOTS"` to download a stored PNG or an earlier BMP.
 `DISP:DATA?` and `HCOP:DATA?` return the live screen as a 320×240 BMP.
+`DISP:DATA:JPEG?` captures the same screen using the STM32 JPEG codec, with 4:4:4 chroma
+and quality 85. The binary block header contains the compressed byte count, followed
+by that many JPEG bytes and LF. The output shares the screenshot buffer and returns
+`NAN` if that buffer is busy or encoding fails. The Live LCD page on ESP32-S3 offers
+JPEG with automatic BMP fallback. Right-click the image to save a PNG. Stop other SCPI clients or loggers before
+starting the preview. The page measures SCPI-request-to-canvas latency and the observed
+frame rate, including any selected inter-frame delay.
 
 ### Firmware updates over USB
 

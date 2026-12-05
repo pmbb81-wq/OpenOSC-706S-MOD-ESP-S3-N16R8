@@ -19,6 +19,7 @@ namespace {
 struct FunctionName { dmm::Function function; const char *name, *command; };
 constexpr FunctionName functions[] = {
     {dmm::Function::VoltageDc,"VOLT","CONFigure:VOLTage:DC"}, {dmm::Function::VoltageAc,"VOLT AC","CONFigure:VOLTage:AC"},
+    {dmm::Function::VoltageAcVfc,"VOLT AC VFC","CONFigure:VOLTage:VFC"},
     {dmm::Function::CurrentDc,"CURR","CONFigure:CURRent:DC"}, {dmm::Function::CurrentAc,"CURR AC","CONFigure:CURRent:AC"},
     {dmm::Function::Resistance,"RES","CONFigure:RESistance"}, {dmm::Function::Continuity,"CONT","CONFigure:CONTinuity"},
     {dmm::Function::Diode,"DIOD","CONFigure:DIODe"}, {dmm::Function::Capacitance,"CAP","CONFigure:CAPacitance"},
@@ -115,9 +116,10 @@ bool Engine::meterSystemCommand(const Command &c) {
     }
     if (match("SYSTem:DMM:TEMPerature:UNIT")) {
         auto settings = backend_.meterTemperature();
-        if (c.query) reply("%s", settings.fahrenheit ? "F" : "C");
-        else if (Header::word(c.argument, "C") || Header::word(c.argument, "F")) {
-            settings.fahrenheit = Header::word(c.argument, "F");
+        if (c.query) reply("%s", settings.unit == dmm::TemperatureUnit::Kelvin ? "K" : settings.unit == dmm::TemperatureUnit::Fahrenheit ? "F" : "C");
+        else if (Header::word(c.argument, "C") || Header::word(c.argument, "F") || Header::word(c.argument, "K")) {
+            settings.unit = Header::word(c.argument, "K") ? dmm::TemperatureUnit::Kelvin :
+                            Header::word(c.argument, "F") ? dmm::TemperatureUnit::Fahrenheit : dmm::TemperatureUnit::Celsius;
             if (!backend_.meterTemperature(settings)) error(-221);
         } else error(-224);
         return true;
@@ -145,7 +147,10 @@ bool Engine::meterSystemCommand(const Command &c) {
         if (!c.query) error(-109); else if (!bytes) error(-230, true); else reply("%s", text);
         return true;
     }
-    if (match("SYSTem:DMM:RESult")) {
+    if (match("SYSTem:DMM:VFC")) {
+        if (c.query) reply("%u", unsigned(dmm::Functions::VfcModel));
+        else error(-108);
+    } else if (match("SYSTem:DMM:RESult")) {
         if (!c.query) { error(-109); return true; }
         const auto &result = backend_.meter();
         const auto health = backend_.meterStatus();
@@ -154,7 +159,7 @@ bool Engine::meterSystemCommand(const Command &c) {
         if (secondary_ && health != DataStatus::Stale && health != DataStatus::NoData && result.secondary.valid()) Decimal::number(result.secondary.si,secondary,sizeof secondary);
         Decimal::integer(result.timestampUs,timestamp,sizeof timestamp);
         unsigned index = 0; const bool knownRange = dmm::Ranges::current(result,&index);
-        reply("%u,%s,%u,%s,%u,%u,%d,%u,%u,%lu,%s", unsigned(dmm::Functions::identify(result)),primary,
+        reply("%u,%s,%u,%s,%u,%u,%d,%u,%u,%lu,%s", unsigned(dmm::Functions::selection(result)),primary,
               unsigned(health),secondary,unsigned(secondary_ ? result.secondary.quantity : Quantity::Unknown),knownRange ? index+1 : 0,
               result.range == dmm::RangeMode::Unknown ? -1 : result.range == dmm::RangeMode::Auto,
               unsigned(result.packetHold),unsigned(result.peerRelative),(unsigned long)result.sequence,timestamp);
@@ -204,7 +209,7 @@ bool Engine::meterPrefixed(const Command &c) {
 bool Engine::meterProfileCommand(const Command &c) {
     const auto match = [&](const char *pattern) { return Header::matches(c.header, pattern); };
     if (match("FUNCtion")) {
-        const auto actual = dmm::Functions::identify(backend_.meter());
+        const auto actual = dmm::Functions::selection(backend_.meter());
         if (c.query) {
             for (const auto &f : functions) if (f.function == actual) {
                 // OWON has no mV/mA function names; keep the physical quantity truthful.

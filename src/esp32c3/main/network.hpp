@@ -1,7 +1,6 @@
 #pragma once
 #include "bridge.hpp"
 #include "scpi_websocket.hpp"
-#include "openosc/companion/signal_levels.hpp"
 #include "openosc/companion/wifi_power.hpp"
 #include "esp_event.h"
 #include "esp_netif.h"
@@ -12,7 +11,7 @@
 
 namespace openosc::companion {
 struct PortalRequest {
-    enum class Action : uint8_t { Join, Mode, Services, Time, WifiPower, ApPassword, Development, StartSwd } action{};
+    enum class Action : uint8_t { Join, Mode, Services, Time, WifiPower, ApPassword, PortalPassword, Development, StartSwd } action{};
     uint8_t mode = 0, ble = 0, tcp = 0, idle = 0, power = 0;
     uint32_t epoch = 0;
     char ssid[SsidBytes + 1]{};
@@ -21,8 +20,7 @@ struct PortalRequest {
 
 class Network {
 public:
-    Network(Bridge &bridge, const ScpiTrustedHosts &trustedScpiHosts)
-        : bridge_(bridge), webScpi_(bridge, trustedScpiHosts) {}
+    explicit Network(Bridge &bridge) : bridge_(bridge) {}
     bool initialize();
     void shutdown();
     void poll(uint32_t now);
@@ -48,13 +46,13 @@ public:
     bool tcp() const { return tcp_; }
     uint8_t idle() const { return idle_; }
     bool apHasClients() const { return mode_ == Mode::AccessPoint && apClients_.load(); }
-    // Station: the joined access point. Access point: the weakest client and the client count.
-    SignalLevels signalLevels() const;
     void useDebugPort(bool enabled);
     bool setTcp(bool value);
     bool setIdle(uint8_t value);
     bool setWifiPower(uint8_t value);
     bool setApPassword(const char *value, uint32_t now);
+    const char *portalPassword() const { return portalPassword_; }
+    bool setPortalPassword(const char *value);
     Mode startupMode() const { return *ssid_ ? Mode::Station : Mode::AccessPoint; }
     bool developmentAllowed() const { return developmentAllowed_.load(); }
     bool developmentEnabled() const { return developmentEnabled_.load(); }
@@ -72,7 +70,7 @@ private:
     void offerDns(uint32_t ip);
     bool saveDevelopment(bool enabled);
     Bridge &bridge_;
-    ScpiWebSocket webScpi_;
+    ScpiWebSocket webScpi_{bridge_};
     LocalName localName_;
     esp_netif_t *sta_ = nullptr, *ap_ = nullptr;
     nvs_handle_t nvs_ = 0;
@@ -90,6 +88,7 @@ private:
     uint32_t joiningUntil_ = 0, stationAttemptAt_ = 0, stationRetryMs_ = 0, passkey_ = 0;
     char name_[ApNameBytes + 1]{}, ssid_[SsidBytes + 1]{}, password_[PasswordBytes + 1]{};
     char apPassword_[PasswordBytes + 1]{};
+    char portalPassword_[PasswordBytes + 1]{};
     wifi_ap_record_t networks_[Networks]{};
     int listener_ = -1, client_ = -1, dns_ = -1;
 };

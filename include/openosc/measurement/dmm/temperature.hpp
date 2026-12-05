@@ -8,20 +8,22 @@
 namespace openosc::dmm {
 enum class JunctionSource : uint8_t { Manual, McuStartup, McuLive, Count };
 
+enum class TemperatureUnit : uint8_t { Celsius, Fahrenheit, Kelvin, Count };
+
 struct TemperatureSettings {
     static constexpr int32_t Minimum = -500, Maximum = 1000, Unset = Minimum - 1;
     static constexpr int32_t DefaultJunction = 250;
     int32_t junctionDeciC = DefaultJunction;
-    bool fahrenheit = false;
+    TemperatureUnit unit = TemperatureUnit::Celsius;
     JunctionSource source = JunctionSource::Manual;
     ThermocoupleType type = ThermocoupleType::K;
     constexpr bool manualConfigured() const { return junctionDeciC >= Minimum && junctionDeciC <= Maximum; }
     constexpr bool configured() const { return source != JunctionSource::Manual || manualConfigured(); }
     constexpr bool valid() const {
-        return source < JunctionSource::Count && type < ThermocoupleType::Count && (manualConfigured() || junctionDeciC == Unset);
+        return unit < TemperatureUnit::Count && source < JunctionSource::Count && type < ThermocoupleType::Count && (manualConfigured() || junctionDeciC == Unset);
     }
     constexpr bool operator==(const TemperatureSettings &other) const {
-        return junctionDeciC == other.junctionDeciC && fahrenheit == other.fahrenheit && source == other.source &&
+        return junctionDeciC == other.junctionDeciC && unit == other.unit && source == other.source &&
                type == other.type;
     }
     constexpr double junctionCelsius() const { return junctionDeciC / 10.0; }
@@ -79,10 +81,13 @@ private:
 
 class TemperatureUnits {
 public:
-    static const char *unit(bool fahrenheit) { return fahrenheit ? "degF" : "degC"; }
+    static const char *unit(TemperatureUnit unit) {
+        return unit == TemperatureUnit::Kelvin ? "K" : unit == TemperatureUnit::Fahrenheit ? "degF" : "degC";
+    }
     static bool fahrenheit(const char *unit) { return std::strcmp(unit, "degF") == 0; }
     static double display(double celsius, const char *unit, bool relative = false) {
-        return fahrenheit(unit) ? celsius * 1.8 + (relative ? 0 : 32) : celsius;
+        if (fahrenheit(unit)) return celsius * 1.8 + (relative ? 0 : 32);
+        return celsius + (!relative && std::strcmp(unit, "K") == 0 ? 273.15 : 0);
     }
 };
 } // namespace openosc::dmm

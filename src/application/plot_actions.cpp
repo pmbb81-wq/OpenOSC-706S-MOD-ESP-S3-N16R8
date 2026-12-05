@@ -1,5 +1,4 @@
 #include "openosc/application/controller.hpp"
-#include "openosc/application/menu_rows.hpp"
 #include "openosc/i18n/text.hpp"
 #include "openosc/platform/input.hpp"
 #include "openosc/ui/scope/trace_move.hpp"
@@ -50,9 +49,9 @@ void ApplicationController::plotKeys(uint32_t keys, uint32_t now, bool fine) {
 }
 // A committed field, a view shortcut (Count), or an action row.
 // Refused, the drafts return to the view in force (the panel never shows an unapplied value).
-bool ApplicationController::applyDisplay(unsigned row, uint32_t now, const MenuRequest *remote) {
+bool ApplicationController::applyDisplay(unsigned row, uint32_t now) {
     if (row == plot::Controls::CenterTrigger) {
-        const bool centered = centerTrigger(now, remote);
+        const bool centered = centerTrigger(now);
         plotControls_.options = view_.waveform().options();
         return centered;
     }
@@ -68,17 +67,24 @@ bool ApplicationController::applyDisplay(unsigned row, uint32_t now, const MenuR
         view_.notify(Tooltip::Done, tr(TextId::MsgHistoryAndReferenceCleared), now);
         return true;
     }
-    if (row == plot::Controls::Reference) {
+    if (row == plot::Controls::ClearReferences) {
+        widget.clearReference();
+        return true;
+    }
+    if (row == plot::Controls::Reference || row == plot::Controls::ReferenceCh2 || row == plot::Controls::ReferenceBoth) {
         const auto &options = widget.options();
-        const unsigned channel = plotControls_.channel;
+        const unsigned channel = view_.channelView().input(row == plot::Controls::ReferenceCh2);
+        const unsigned mask = row == plot::Controls::ReferenceBoth ? 3U : 1U << channel;
         const char *VisibleTrace = tr(TextId::MsgReferenceNeedsAVisibleYTChannel);
         if ((options.mode != plot::Mode::Time && options.mode != plot::Mode::SpectrumOverlay) ||
-            !options.channels[channel].visible) return refuse(VisibleTrace);
+            ((mask & 1U) && !options.channels[0].visible) || ((mask & 2U) && !options.channels[1].visible))
+            return refuse(VisibleTrace);
         scope::FrameLease frame;
         if (!data_.acquireScopeWait(frame)) return refuse(tr(TextId::MsgReferenceNeedsACompletedFrame));
         widget.setFrame(frame.view());
-        if (!widget.captureReference(channel)) return refuse(VisibleTrace);
-        view_.notify(Tooltip::Done, view_.channelView().slot(channel) ? tr(TextId::MsgCh2ReferenceCaptured) : tr(TextId::MsgCh1ReferenceCaptured), now);
+        if (!widget.captureReference(mask)) return refuse(VisibleTrace);
+        view_.notify(Tooltip::Done, tr(mask == 3 ? TextId::MsgBothReferencesCaptured :
+                     row == plot::Controls::ReferenceCh2 ? TextId::MsgCh2ReferenceCaptured : TextId::MsgCh1ReferenceCaptured), now);
         return true;
     }
     const auto &frontend=data_.scopeRequest().frontend;
@@ -92,8 +98,7 @@ bool ApplicationController::applyDisplay(unsigned row, uint32_t now, const MenuR
     if (plotControls_.options.showsSpectrum() && !plotControls_.enabled[plotControls_.options.spectrum.channel] &&
         plotControls_.enabled[plotControls_.options.spectrum.channel ^ 1])
         plotControls_.options.spectrum.channel ^= 1;
-    if (remote && plot::XyMode::crossed(widget.options().mode, plotControls_.options.mode)) remote->releaseCapture();
-    if (!changePlotMode(plotControls_.options,widget.options().mode,now)) return refuse(tr(TextId::MsgFinishDataTransferFirst));
+    if (!changePlotMode(plotControls_.options,view_.waveform().options().mode,now)) return refuse(tr(TextId::MsgFinishDataTransferFirst));
     if (row == plot::Controls::FftSource && plotControls_.options.mode == plot::Mode::Spectrum) {
         plotControls_.channel = plotControls_.options.spectrum.channel;
         plotControls_.options.cursors.channel = plotControls_.channel;

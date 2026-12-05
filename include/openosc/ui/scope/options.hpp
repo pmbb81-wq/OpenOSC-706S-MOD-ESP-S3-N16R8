@@ -102,6 +102,9 @@ struct MathView {
     }
 };
 struct Options {
+    static constexpr uint32_t ReferenceColors[] = {0, 0xc084fc, 0x67e8f9, 0xf9a8d4, 0xfbbb65, 0xe2e8f0};
+    static constexpr unsigned ReferenceColorCount = sizeof ReferenceColors / sizeof *ReferenceColors;
+    uint8_t referenceColors[2] = {0, 2};
     Mode mode = Mode::Time;
     Style style = Style::Vectors;
     Grid grid = Grid::Full;

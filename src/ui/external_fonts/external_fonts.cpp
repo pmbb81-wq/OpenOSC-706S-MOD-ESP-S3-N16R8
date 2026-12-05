@@ -186,7 +186,6 @@ bool ExternalFonts::needs(uint8_t language) {
     return false;
 }
 bool ExternalFonts::activate(Filesystem &fs) {
-    if constexpr (!PackBytes) return false;
     if (pack.reads) return true;
     pack.extents.clear();
     char path[FontPackFile::PathBytes];

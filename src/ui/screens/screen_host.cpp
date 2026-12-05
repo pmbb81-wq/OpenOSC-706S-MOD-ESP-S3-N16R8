@@ -49,23 +49,8 @@ void ScreenHost::statusX(int x) {
     if (root_) placeStatus();
 }
 void ScreenHost::placeStatus() { lv_obj_set_pos(elements_.get(ElementId::Status), statusX_, 1); }
-ScreenHost::Shell ScreenHost::shell() const {
-    Shell shell;
-    if (!root_ || !active_) return shell;
-    shell.active = true;
-    shell.tone = tone_;
-    shell.id = statusId_;
-    utf8::copy(shell.text, sizeof shell.text, lv_label_get_text(elements_.get(ElementId::Status)));
-    return shell;
-}
-void ScreenHost::restore(const Shell &shell) {
-    if (!root_ || !shell.active) return;
-    activate(mode_);
-    if (shell.tone != StatusTone(255)) status(shell.id != TextId::Count ? TextRef(shell.id) : TextRef(shell.text), shell.tone);
-}
 void ScreenHost::build(lv_obj_t *parent, const Theme &theme) {
     clear();
-    active_ = false;
     theme_ = &theme;
     root_ = lv_obj_create(parent);
     lv_obj_remove_style_all(root_);
@@ -90,12 +75,13 @@ void ScreenHost::build(lv_obj_t *parent, const Theme &theme) {
         }
         elements_.bind(id, object);
     }
+    MeterReading::tubes(elements_.get(ElementId::Reading)); // The Nixie face's unlit cathodes.
     chrome_ = lv_obj_create(root_);
     lv_obj_remove_style_all(chrome_);
     lv_obj_set_size(chrome_, StatusBarLayout::Width, StatusBarLayout::Height);
     lv_obj_set_scrollable(chrome_, false);
     lv_obj_set_style_bg_opa(chrome_, LV_OPA_COVER, 0);
-    chromeBackground(theme.background);
+    lv_obj_set_style_bg_color(chrome_, lv_color_hex(theme.background), 0);
     auto *pill = elements_.get(ElementId::Status);
     lv_obj_set_parent(pill, chrome_);
     lv_obj_set_style_pad_hor(pill, StatusBarLayout::PillPadding, 0);
@@ -124,7 +110,6 @@ void ScreenHost::build(lv_obj_t *parent, const Theme &theme) {
 }
 void ScreenHost::activate(MeasurementMode mode) {
     mode_ = mode; // First: theme() follows the mode.
-    active_ = true;
     tone_ = StatusTone(255); // Applying the theme below resets the pill colours,
     statusFace_ = nullptr;   // its box and its face: fitted again.
     overlay_ = false;
@@ -146,7 +131,6 @@ void ScreenHost::activate(MeasurementMode mode) {
     // apply() raises every element (its z order): the DMM's AC frequency goes back over them, over the
     // trend's plot in the measurements block.
     lv_obj_move_foreground(meterSummary_.secondary());
-    lv_obj_move_foreground(meterSummary_.dbm());
     auto *reading = elements_.get(ElementId::Reading);
     MeterReading::release(reading);
     lv_obj_remove_local_style_prop(reading, LV_STYLE_TEXT_ALIGN, 0);
@@ -172,12 +156,17 @@ void ScreenHost::scopeTheme(const Theme *theme, const ScopeLook *look, bool appl
     // Shown: the shell takes the colours at once, as on activation (the elements' colours and fonts,
     // the order's places, the waveform, footer and soft keys); the record and the texts stay.
     if (!root_ || mode_ != MeasurementMode::Oscilloscope || overlay_) return;
-    restore(shell()); // The pill as it was (activate resets its box, font and colours).
+    const auto tone = tone_;
+    const TextId id = statusId_;
+    char text[64];
+    utf8::copy(text, sizeof text, lv_label_get_text(elements_.get(ElementId::Status)));
+    activate(mode_);
+    // The pill as it was (activate resets its box, font and colours).
+    if (tone != StatusTone(255)) status(id != TextId::Count ? TextRef(id) : TextRef(text), tone);
 }
-void ScreenHost::chromeBackground(uint32_t color) { lv_obj_set_style_bg_color(chrome_, lv_color_hex(color), 0); }
 void ScreenHost::paintScope() {
     const auto &t = theme();
-    chromeBackground(t.background);
+    lv_obj_set_style_bg_color(chrome_, lv_color_hex(t.background), 0);
     waveform_.colors(t);
     if (scopeLook_ && mode_ == MeasurementMode::Oscilloscope)
         waveform_.roles(scopeLook_->color(ScopeRole::Trigger), scopeLook_->color(ScopeRole::TagText), scopeLook_->color(ScopeRole::Readout));

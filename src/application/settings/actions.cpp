@@ -58,7 +58,7 @@ void ApplicationController::settingsAction(ui::SettingsAction action, uint32_t n
         saves_.dropSettings();
         applyPreferences();
         const auto applied = applyDataPreferences();
-        if (prefs_.useBuiltinTheme()) themes_.loadBuiltin();
+        if (prefs_.useBuiltinTheme) themes_.defaults();
         else themes_.reload();
         buildView();
         reloadPreferencesNotice(applied, discarded, now);
@@ -68,7 +68,7 @@ void ApplicationController::settingsAction(ui::SettingsAction action, uint32_t n
         if (themes_.reload()) {
             const bool discarded = saves_.themePending();
             saves_.dropTheme();
-            prefs_.theme = Preferences::ThemeMode::Custom;
+            prefs_.useBuiltinTheme = 0;
             changed(now);
             buildView();
             const char *notice = ThemeNotice::text(themes_);
@@ -77,7 +77,11 @@ void ApplicationController::settingsAction(ui::SettingsAction action, uint32_t n
         } else view_.notify(Tooltip::Critical, themes_.error(), now);
         break;
     case ui::SettingsAction::BuiltinTheme:
-        useBuiltinTheme(now);
+        saves_.dropTheme();
+        themes_.defaults();
+        prefs_.useBuiltinTheme = 1;
+        changed(now);
+        buildView();
         break;
     case ui::SettingsAction::Storage:
         fs_.refreshFree();
@@ -106,7 +110,7 @@ void ApplicationController::settingsAction(ui::SettingsAction action, uint32_t n
         else if (!setRemote(true)) view_.notify(Tooltip::Unavailable, tr(TextId::MsgFinishActiveOperationsFirst),now);
         else view_.notify(Tooltip::Critical, tr(TextId::MsgUsbRemoteHoldMenuToExit),now);
         break;
-    case ui::SettingsAction::CalibrateInterleave: case ui::SettingsAction::MeasureInterleave: interleaveOffsetAction(now); break;
+    case ui::SettingsAction::CalibrateInterleave: interleaveOffsetAction(now); break; // ZT703S.
 #if OPENOSC_BOARD == 703
     case ui::SettingsAction::CalibrateInterleaveMatch: openInterleaveMatch(now); break;
 #endif

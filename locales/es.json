@@ -68,6 +68,7 @@
         },
         "function_thermocouple": "Termopar",
         "dial_thousand_counts": "x1000 cuentas",
+        "face_nixie": "Nixie",
         "face_ibm": "IBM",
         "face_mono": "Mono",
         "face_segment": "Segmentos",
@@ -178,7 +179,6 @@
             "short": "Izquierda en menús"
         },
         "settings_swap_ch1_ch2": "Intercambiar CH1/CH2",
-        "settings_adjustment_popups": {"full": "Ventanas emergentes de ajuste", "short": "Emergentes de ajuste"},
         "settings_scope_shortcuts": {
             "full": "Atajos del osciloscopio",
             "short": "Atajos osciloscopio"
@@ -194,17 +194,12 @@
             "full": "Tamaño de dígitos de lectura",
             "short": "Tamaño de dígitos"
         },
+        "settings_high_voltage_warning": "Lectura roja desde 100 V",
         "settings_dmm_remember_function": "DMM: recordar función",
         "settings_auto_key": "Tecla AUTO",
-        "settings_auto_offset": {
-            "full": "Desplazamiento vertical AUTO",
-            "short": "Despl. vertical AUTO"
-        },
-        "auto_offset_keep_zero": "Mantener 0 V",
         "settings_f2_hold": "F2 mantenida",
         "settings_f4_hold": "F4 mantenida",
         "settings_keep_scope_zoom": "Conservar zoom",
-        "settings_invert_scale_keys": "Invertir teclas de escala",
         "settings_usage_tips": "Consejos de uso",
         "settings_action_unavailable": {
             "full": "Acción no disponible",
@@ -273,6 +268,23 @@
             "short": "Reiniciar"
         },
         "settings_interleave_ch1": "Intercalado CH1",
+        "controls_capture_both_references": "Capturar referencias CH1 + CH2",
+        "controls_clear_references": "Borrar referencias",
+        "controls_reference_color1": "Color REF1",
+        "controls_reference_color2": "Color REF2",
+        "msg_both_references_captured": "Referencias CH1 + CH2 capturadas",
+        "settings_clock_time": "Hora del reloj",
+        "settings_clock_zone": "Zona horaria",
+        "settings_clock_zone_companion": "Del módulo Wi-Fi",
+        "settings_clock_saver": "Salvapantallas con reloj",
+        "settings_saver_style": "Estilo del salvapantallas",
+        "saver_clock_weather": "Reloj y tiempo",
+        "saver_matrix": "Matrix",
+        "settings_clock_font": "Fuente del reloj",
+        "settings_clock_size": "Tamaño del reloj",
+        "settings_clock_color": "Color del reloj",
+        "settings_weather_color": "Color del texto del tiempo",
+        "settings_weather_speed": "Velocidad del texto del tiempo",
         "settings_backlight_timeout": {
             "full": "Tiempo de retroiluminación",
             "short": "Tiempo retroilum."
@@ -296,10 +308,6 @@
         "settings_generator_at_startup": {
             "full": "Generador al arrancar",
             "short": "Generador inicio"
-        },
-        "settings_generator_reference": {
-            "full": "Referencia de 1 kHz",
-            "short": "Referencia 1 kHz"
         },
         "settings_battery_gain": {
             "full": "Ganancia de batería",
@@ -1455,12 +1463,6 @@
         "hold_notice_stable": "HOLD: espera una lectura estable",
         "hold_notice_auto": "HOLD auto omite valores casi cero en V/A/F",
         "hold_notice_instant": "HOLD: la lectura al pulsar la tecla",
-        "voltage_warning_row": "Aviso de tensión",
-        "voltage_warning_title": "AVISO DE TENSIÓN",
-        "voltage_warning_dc": "Umbral DC",
-        "voltage_warning_ac": "Umbral AC",
-        "voltage_warning_color": "Color de lectura",
-        "voltage_warning_notice": "Señal de peligro desde el umbral",
         "dmm_command_function": "función",
         "dmm_command_key": "tecla",
         "dmm_command_range": "rango",
@@ -1511,10 +1513,18 @@
         "zero_restore_failed": "hecho; captura no restaurada: RUN o reinicie",
         "calibration_outcome": "{name}: {outcome}",
         "calibration_key": "Calibración",
+        "match_check_tones": {
+            "full": "Tonos de prueba",
+            "short": "Tonos"
+        },
+        "match_median_improvement": {
+            "full": "Mejora mediana",
+            "short": "Mejora med."
+        },
         "match_reference": "Referencia",
-        "match_reference_frequency": "Frecuencia de referencia",
-        "match_sine_error_limit": "Error del seno / límite",
+        "match_passed": "{count} superadas",
         "match_fit_step": "Ajuste {step}/{steps}",
+        "match_check_step": "Prueba {step}/{steps}",
         "interleave_offset_saved_at": "Offset de intercalado {offset} guardado ({mhz} MHz)",
         "interleave_not_quiet": "Entrada con ruido ({spread} códigos): conecte CH1 a masa",
         "interleave_clipped": {
@@ -1712,13 +1722,6 @@
         "companion_connect": "Conectar",
         "companion_secured": "Protegida",
         "companion_open": "Abierta",
-        "companion_wifi_signal": "RSSI Wi-Fi",
-        "companion_ap_signal": "RSSI más débil",
-        "companion_ble_signal": "RSSI BLE",
-        "companion_signal_good": "Buena",
-        "companion_signal_fair": "Regular",
-        "companion_signal_weak": "Débil",
-        "companion_signal_value": "{signal} dBm ({quality})",
         "companion_network_signal": "{security} {signal} dBm",
         "companion_characters": "{count} caract.",
         "companion_starting": "Iniciando",
@@ -1800,7 +1803,6 @@
         "boot_guard_not_confirmed_saved": "Arranque a 360 MHz sin confirmar; modo de reloj fijado a 200 MHz",
         "pretrigger_value": "Predisparo {value}",
         "pretrigger_for_run": "Predisparo {value} para RUN",
-        "adjustment_for_run": "{parameter} para RUN",
         "pretrigger_at_maximum": "Predisparo al 100%",
         "pretrigger_at_minimum": "Predisparo al 0%",
         "midpoint_needs_capture": "50% requiere una captura de canal completa",
@@ -2076,8 +2078,6 @@
             "full": "FFT a velocidad completa",
             "short": "FFT vel. completa"
         },
-        "controls_fft_averages": "Promedios FFT",
-        "controls_fft_thd": "THD",
         "controls_counter_source": "Contador",
         "controls_counter_average": {
             "full": "Lecturas promediadas",
@@ -2427,7 +2427,6 @@
             "short": "Otra vez a GND"
         },
         "gain_ground": "Masa",
-        "gain_reference_voltage": "Tensión de referencia",
         "gain_reference_applied": {
             "full": "Referencia aplicada",
             "short": "Ref. aplicada"

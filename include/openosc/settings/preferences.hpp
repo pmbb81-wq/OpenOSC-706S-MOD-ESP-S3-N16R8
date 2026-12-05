@@ -19,9 +19,9 @@ struct Preferences {
     uint32_t brightness = 65, mode = 0;
     uint64_t timebaseNs = 1000000;
     uint32_t millivolts[2] = {500, 500}, meterFunction = 0;
-    enum class ThemeMode : uint32_t { Custom, BuiltinDefaults, Builtin };
-    ThemeMode theme = ThemeMode::Custom;
-    bool useBuiltinTheme() const { return theme != ThemeMode::Custom; }
+    uint8_t useBuiltinTheme = 0;
+    enum ClockZone : uint8_t { CompanionZone, UtcZone, CentralEuropeZone, ClockZoneCount };
+    uint8_t clockZone = CompanionZone;
     uint8_t showFps = 1; // 0 off, 1 FPS, 2 sample rate (scope).
     // Settings > Display > Tooltips (GitHub #108): the kinds hidden, a bit each (Tooltips); 0 (older
     // files) shows all. In showFps's word: the layout keeps its size.
@@ -45,7 +45,9 @@ struct Preferences {
     BodePreferences bode; // Analyze > Bode setup (GitHub #124), in the file's scope object.
     // Shape and duty in 16 bits each: the word they free holds the ZT703S AWG sample rate, S/s
     // (generator::Settings::arbitrarySamplesPerSecond), so the size stays.
-    uint16_t generatorShape = 0, generatorDutyPermille = 500;
+    uint8_t generatorShape = 0;
+    uint8_t clockColor = 0;
+    uint16_t generatorDutyPermille = 500;
     uint32_t generatorArbitraryRate = 1024000;
     bool menuLeftStep = false; // Settings > Display > Left key in menus. Uses the padding before generatorMillihertz.
     MenuContrast menuContrast = MenuContrast::Theme; // Settings > Display > Menu contrast (GitHub #44). The same padding.
@@ -55,15 +57,18 @@ struct Preferences {
     // Settings > Display > DMM: remember function (GitHub #228). F1-F4 from another key's group return to
     // that group's last function instead of its first. Uses the last byte of padding before generatorMillihertz.
     bool meterRememberFunction = false;
+    struct ClockColor { const char *name; uint32_t rgb; };
+    static constexpr ClockColor ClockColors[] = {
+        {"White", 0xf8fafc}, {"Silver", 0xcbd5e1}, {"Gray", 0x8b95a5}, {"Amber", 0xffb238},
+        {"Orange", 0xff7a3d}, {"Yellow", 0xfde047}, {"Red", 0xf87171}, {"Green", 0x4ade80},
+        {"Cyan", 0x22d3ee}, {"Sky", 0x38bdf8}, {"Blue", 0x3b82f6}, {"Violet", 0xa78bfa},
+        {"Lime", 0xa3e635}, {"Mint", 0x6ee7b7}, {"Turquoise", 0x2dd4bf}, {"Ice blue", 0xbae6fd},
+        {"Lavender", 0xc4b5fd}, {"Magenta", 0xe879f9}, {"Pink", 0xf9a8d4}, {"Coral", 0xfb7185}
+    };
+    static constexpr unsigned ClockColorCount = sizeof ClockColors / sizeof *ClockColors;
     uint64_t generatorMillihertz = 1000000; // uint64: the ZT706S module reaches 10 MHz = 1e10 mHz.
     uint32_t generatorLevel = 0, generatorMinimumCode = 1000, generatorMaximumCode = 3000;
-    uint8_t generatorSquareDrive = 0; // generator::SquareDrive (ZT703S Dedicated square): 0 factory, 1 PWM.
-    bool generatorReference = true; // Automatic 1 kHz while the Scope is active and the user's output is off.
-    // Settings > Display > Adjustment pop-ups (GitHub #395, #418): Off, DMM, Scope or Both. Scope: a value
-    // pop-up on the Scope view while a setting changes; DMM: the function the DMM settles on after F1-F4.
-    // Absent from older files: none; their On (the Scope's key alone) covers both screens (PreferencesJson).
-    // In the padding after generatorReference.
-    bool scopeAdjustmentPopups = false, meterAdjustmentPopups = false;
+    uint32_t generatorSquareDrive = 0; // generator::SquareDrive (ZT703S Dedicated square): 0 factory, 1 PWM.
     // Startup output (GeneratorStartup): 0 off after power-up, 1 restore the last confirmed state;
     // generatorLastOutput is that state (1 on).
     uint32_t generatorStartup = 0, generatorLastOutput = 0;
@@ -75,12 +80,21 @@ struct Preferences {
     ScopePreferences scope;
     MeterPreferences meter;
     IdleSettings idle;
+    enum class SaverStyle : uint8_t { ClockWeather, Matrix, Count };
+    SaverStyle saverStyle = SaverStyle::ClockWeather;
+    uint8_t weatherColor = 0, weatherSpeed = 1;
+    uint8_t companionAutoStart = 1;
+    static constexpr unsigned WeatherSpeeds[] = {20, 40, 60, 90, 120};
+    static constexpr unsigned WeatherSpeedCount = sizeof WeatherSpeeds / sizeof *WeatherSpeeds;
+    static constexpr uint32_t weatherTextColor(unsigned index) {
+        return index ? ClockColors[index - 1].rgb : 0xa6b8ce;
+    }
     bool valid() const {
         scope::SamplePlan sampling;
-        return brightness >= 10 && brightness <= 100 && mode < InstrumentModeCount && timebaseNs >= 10 &&
+        return companionAutoStart <= 1 && brightness >= 10 && brightness <= 100 && clockColor < ClockColorCount && weatherColor <= ClockColorCount && weatherSpeed < WeatherSpeedCount && saverStyle < SaverStyle::Count && mode < InstrumentModeCount && timebaseNs >= 10 &&
                timebaseNs <= 20000000000ULL && scope::VoltageRanges::contains(millivolts[0]) &&
                scope::VoltageRanges::contains(millivolts[1]) && meterFunction < MeterFunctionCount &&
-               theme <= ThemeMode::Builtin && showFps <= 2 && Tooltips::valid(tooltipsHidden) && batteryDisplay < 3 && power::BatteryGauge::trimValid(batteryGainPermille, batteryOffsetMv) && panReverse < 2 && clockIndicator <= 1 && swapChannels <= 1 && unsigned(menuContrast) < MenuContrastCount && language < i18n::LanguageCount && holdTime < 3 && usbController < UsbControllerCount && bode.valid() &&
+               useBuiltinTheme <= 1 && clockZone < ClockZoneCount && showFps <= 2 && Tooltips::valid(tooltipsHidden) && batteryDisplay < 3 && power::BatteryGauge::trimValid(batteryGainPermille, batteryOffsetMv) && panReverse < 2 && clockIndicator <= 1 && swapChannels <= 1 && unsigned(menuContrast) < MenuContrastCount && language < i18n::LanguageCount && holdTime < 3 && usbController < UsbControllerCount && bode.valid() &&
                generatorShape < generator::ShapeCount && generator::ArbitraryLimits::rate(generatorArbitraryRate) &&
                generatorMillihertz >= generator::Capabilities::MinimumMillihertz &&
                generatorMillihertz <= generator::Capabilities::maximumMillihertz(generator::Shape(generatorShape),generator::Level(generatorLevel)) &&

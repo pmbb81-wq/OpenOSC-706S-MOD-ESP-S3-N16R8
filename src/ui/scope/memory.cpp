@@ -11,6 +11,11 @@ ColumnCache &applicationColumns() {
     static ColumnCache columns; // DTCM: the reduction writes it column by column.
     return columns;
 }
+SecondReference &applicationSecondReference() {
+    // The full trace is assigned before its valid bit is set.
+    alignas(32) static SecondReference reference __attribute__((section(".scope_reference")));
+    return reference;
+}
 scope::SpectrumStorage &applicationSpectrum() {
     // Zero-wait DTCM: the transform would otherwise spend tens of milliseconds in
     // non-cached AXI SRAM, stalling the main loop and the masters that share that bus.

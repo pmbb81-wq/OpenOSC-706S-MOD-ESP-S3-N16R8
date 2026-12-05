@@ -9,11 +9,8 @@
 #include "bootloader_random.h"
 #include "network_identity.hpp"
 #include "wifi_settings.hpp"
-#include "esp_log.h"
 #include "esp_netif_sntp.h"
 #include "esp_random.h"
-#include "sdkconfig.h"
-#include "lwip/netif.h"
 #include "lwip/sockets.h"
 #include "dhcpserver/dhcpserver.h"
 
@@ -47,26 +44,6 @@ void configureClientSocket(int fd) {
     setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof probes);
     setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, sizeof enabled);
 }
-#if CONFIG_LWIP_IPV6
-constexpr char Tag[] = "network";
-
-// A disconnect clears the address. Recreate it on each association so mDNS gets IP_EVENT_GOT_IP6.
-void createStationLinkLocal(void *station, esp_event_base_t, int32_t, void *) {
-    const esp_err_t result = esp_netif_tcpip_exec([](void *context) -> esp_err_t {
-        const int index = esp_netif_get_netif_impl_index(static_cast<esp_netif_t *>(context));
-        if (index < 1) return ESP_ERR_INVALID_STATE;
-        auto *interface = netif_get_by_index(uint8_t(index));
-        if (!interface || !netif_is_up(interface)) return ESP_ERR_INVALID_STATE;
-#if LWIP_IPV6_AUTOCONFIG
-        // Keep local services on-link even when the router advertises an IPv6 prefix.
-        netif_set_ip6_autoconfig_enabled(interface, 0);
-#endif
-        netif_create_ip6_linklocal_address(interface, 1);
-        return ESP_OK;
-    }, station);
-    if (result != ESP_OK) ESP_LOGW(Tag, "IPv6 link-local setup failed: %s", esp_err_to_name(result));
-}
-#endif
 }
 
 bool Network::initialize() {
@@ -79,6 +56,7 @@ bool Network::initialize() {
     if (!savedStation(nvs_, ssid_, password_)) *ssid_ = *password_ = '\0';
     developmentEnabled_.store(savedDevelopment(nvs_));
     loadApPassword(nvs_, apPassword_);
+    loadPortalPassword(nvs_, portalPassword_);
     wifiPower_ = savedWifiPower(nvs_);
     uint8_t user = 0;
     if (nvs_get_u8(nvs_, "idle", &user) == ESP_OK && idleValid(user)) idle_ = user;
@@ -87,12 +65,6 @@ bool Network::initialize() {
     sta_ = esp_netif_create_default_wifi_sta();
     ap_ = esp_netif_create_default_wifi_ap();
     if (!sta_ || !ap_) return false;
-#if CONFIG_LWIP_IPV6
-    // The default STA_CONNECTED handler brings the netif up. Register after it for the same event.
-    const esp_err_t ipv6Handler =
-        esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_CONNECTED, createStationLinkLocal, sta_);
-    if (ipv6Handler != ESP_OK) ESP_LOGW(Tag, "IPv6 link-local handler unavailable: %s", esp_err_to_name(ipv6Handler));
-#endif
     wifi_init_config_t defaults = WIFI_INIT_CONFIG_DEFAULT();
     return esp_wifi_init(&defaults) == ESP_OK &&
         esp_wifi_set_storage(WIFI_STORAGE_RAM) == ESP_OK &&
@@ -161,12 +133,12 @@ bool Network::mode(Mode value, uint32_t now) {
 bool Network::join(const char *ssid, const char *password, uint32_t now) {
     const size_t size = std::strlen(ssid), secret = std::strlen(password);
     if (!size || size > SsidBytes || secret > PasswordBytes || (secret && secret < 8)) return false;
+    // Persist first: a saved network the next boot cannot reproduce is worse than a refused join.
+    if (nvs_set_str(nvs_, "ssid", ssid) != ESP_OK || nvs_set_str(nvs_, "password", password) != ESP_OK ||
+        nvs_commit(nvs_) != ESP_OK) return false;
     std::memcpy(ssid_, ssid, size + 1);
     std::memcpy(password_, password, secret + 1);
-    return mode(Mode::Station, now) &&
-           nvs_set_str(nvs_, "ssid", ssid_) == ESP_OK &&
-           nvs_set_str(nvs_, "password", password_) == ESP_OK &&
-           nvs_commit(nvs_) == ESP_OK;
+    return mode(Mode::Station, now);
 }
 
 bool Network::scan() {
@@ -200,22 +172,6 @@ uint32_t Network::ipv4() const {
     auto *iface = mode_ == Mode::Station ? sta_ : mode_ == Mode::AccessPoint ? ap_ : nullptr;
     esp_netif_ip_info_t ip{};
     return iface && esp_netif_is_netif_up(iface) && esp_netif_get_ip_info(iface, &ip) == ESP_OK ? ntohl(ip.ip.addr) : 0;
-}
-SignalLevels Network::signalLevels() const {
-    SignalLevels levels;
-    if (mode_ == Mode::Station) {
-        wifi_ap_record_t ap{};
-        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && signalValid(ap.rssi)) levels.wifi = ap.rssi;
-    } else if (mode_ == Mode::AccessPoint) {
-        wifi_sta_list_t stations{};
-        if (esp_wifi_ap_get_sta_list(&stations) != ESP_OK) return levels;
-        levels.apClients = uint8_t(stations.num);
-        for (int i = 0; i < stations.num; ++i) {
-            const int rssi = stations.sta[i].rssi;
-            if (signalValid(rssi) && (!signalValid(levels.wifi) || rssi < levels.wifi)) levels.wifi = int8_t(rssi);
-        }
-    }
-    return levels;
 }
 uint32_t Network::utc() {
     const time_t value = std::time(nullptr);
@@ -269,8 +225,16 @@ bool Network::setApPassword(const char *value, uint32_t now) {
     if (!validApPassword(value)) return false;
     if (!std::strcmp(value, apPassword_)) return true;
     if (nvs_set_str(nvs_, ApPasswordKey, value) != ESP_OK || nvs_commit(nvs_) != ESP_OK) return false;
-    std::strcpy(apPassword_, value);
+    std::memcpy(apPassword_, value, std::strlen(value) + 1); // Bounded: validApPassword caps the length.
     return mode_ != Mode::AccessPoint || mode(Mode::AccessPoint, now);
+}
+bool Network::setPortalPassword(const char *value) {
+    // An empty value disables the prompt and opens the pages again.
+    if (*value && !validApPassword(value)) return false;
+    if (!std::strcmp(value, portalPassword_)) return true;
+    if (nvs_set_str(nvs_, PortalPasswordKey, value) != ESP_OK || nvs_commit(nvs_) != ESP_OK) return false;
+    std::memcpy(portalPassword_, value, std::strlen(value) + 1); // Bounded: validApPassword caps the length.
+    return true;
 }
 bool Network::saveDevelopment(bool enabled) {
     return nvs_set_u8(nvs_, DevelopmentKey, enabled) == ESP_OK && nvs_commit(nvs_) == ESP_OK;
@@ -322,8 +286,7 @@ void Network::poll(uint32_t now) {
     else closeTcp();
     if (!debug_ && tcp_ && ip) webScpi_.poll(now, ip);
     else webScpi_.stop();
-    setScpiLowLatency(mode_ == Mode::Station && ip &&
-                      (bridge_.active(Bridge::Owner::WebSocket) || bridge_.active(Bridge::Owner::Relay)));
+    setScpiLowLatency(mode_ == Mode::Station && ip && bridge_.active(Bridge::Owner::WebSocket));
 }
 void Network::setScpiLowLatency(bool active) {
     if (active == scpiLowLatency_) return;

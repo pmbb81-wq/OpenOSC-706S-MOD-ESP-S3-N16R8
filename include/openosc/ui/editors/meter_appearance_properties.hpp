@@ -8,7 +8,7 @@ namespace openosc::ui {
 // DMM Measurement > Appearance: the base (palette, reading face), then one element at a time with
 // its own properties. Rows: Preset, Base colors, Element, Color (ColorRows: Default, the named
 // colours, Custom RGB; then Red, Green, Blue for Custom), Font (every text element: IBM or
-// Mono; the reading: IBM, Mono or Segment, Default being the Digits face), Style (only for one with
+// Mono; the reading: IBM, Mono, Segment or Nixie, Default being the Digits face), Style (only for one with
 // a choice of line weights: arc, ticks, needle), Reset element, Reset all. Every choice is taken on MENU (PropertyNavigator,
 // Changed) and the owner applies and saves it; F4 leaves a list unchanged. Element only selects
 // what the rows below edit; it is no setting. Preset (GitHub #68) switches between the user's one

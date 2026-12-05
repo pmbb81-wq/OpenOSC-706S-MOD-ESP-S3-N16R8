@@ -2,11 +2,9 @@
     "schema": 1,
     "languages": [
         {"code": "en", "complete": true},
-        {"code": "de", "complete": true},
         {"code": "zh-CN", "complete": true},
         {"code": "ru", "complete": true},
         {"code": "es", "complete": true},
-        {"code": "uk", "complete": true},
-        {"code": "fr", "complete": true}
+        {"code": "pl", "complete": false}
     ]
 }

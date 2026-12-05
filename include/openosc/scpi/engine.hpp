@@ -40,9 +40,6 @@ public:
     uint32_t outputGeneration() const { return generation_; } // Moves when pending output is dropped (reset, discard).
     bool expire(uint32_t now); // Output left unread 10 s is dropped (-410); true: output pending.
     void idle(uint32_t now); // Instead of poll() (no host, failed recovery): expire(); 10 s idle frees the lease and jobs.
-    // Frees a kept record lease now so a Bode sweep can capture. A block still being sent ends as on any
-    // read during the sweep (zero padding, -230).
-    void yieldFrame();
     void closeFile(); // Foreground cleanup after a transfer, abort, or USB stop.
     void refill() { fillStage(); } // Foreground file refill after output, so the background pass can send it.
     size_t unstaged() const; // Reply bytes owed by a foreground producer, including its final LF.
@@ -51,8 +48,6 @@ private:
     bool common(const Command &command);
     bool scopeStateCommand(const Command &command);
     bool scopeCommand(const Command &command);
-    bool analysisDataCommand(const Command &command);
-    void openAnalysisBlock(const char *metadata, unsigned bytes);
     bool channelCommand(const Command &command);
     bool waveformCommand(const Command &command);
     bool meterCommand(const Command &command) { return meterSystemCommand(command) || meterProfileCommand(command); }
@@ -86,14 +81,6 @@ private:
     void decodeSwitch(const Command &command, bool state);
     void decodeApply(const decoding::Settings &settings); // Valid as a whole (else -221), then the backend's.
     bool systemCommand(const Command &command); // Idle settings and MMEMory: (system.cpp), either profile.
-    bool settingsCommand(const Command &command); // SYSTem:SET, SYSTem:SET?, SYSTem:SET:KEYS? (settings.cpp), either profile.
-    // Menus (GitHub #333, menu.cpp): <menu>:CONTrol[:OPTions], the layouts and colours, ANAL:ACT and
-    // BODE:ACT, each in the profile whose menus they are. menuQuery: a header whose query takes the row
-    // as its argument (dispatch's queryArgument).
-    bool menuCommand(const Command &command);
-    static bool menuQuery(const char *header);
-    void menuRows(const Command &command, Menu menu, bool options);
-    void menuOptions(Menu menu, const char *name, const char *start);
     void endFile();
     // MMEM:DATA?: FatFs read in the foreground only (USB's background pass runs inside FAT writes).
     void fillStage();
@@ -117,7 +104,6 @@ private:
     void error(int16_t code, bool query = false);
     bool argument(const Command &command, double &value, Header::Unit unit = Header::Unit::Scalar);
     bool boolean(const Command &command, bool &value);
-    static bool voltageRange(double millivolts, unsigned &index);
     bool apply(const ScopeRequest &request, bool level = false); // level: its trigger level set (Backend::setTrigger).
     const scope::FrameView *frame(bool refresh = false);
     void meterReading(bool secondary);
@@ -186,7 +172,7 @@ private:
     void waitFrame(const char *query, bool fresh = false); // On expiry send NAN and queue -230.
     uint32_t generatorDeadline_ = 0;
     uint32_t readingSequence_ = 0, deadline_ = 0, now_ = 0, inputAt_ = 0, frameAt_ = 0, outputAt_ = 0;
-    bool inputPending_ = false, inputHeld_ = false;
+    bool inputPending_ = false;
     // DECode:DATA?: only the export's ticket and the block's progress (the stream itself is the
     // decoder's, in its workspace): measured first (waitingDecode_), then sent as a definite block.
     uint32_t decodeTicket_ = 0, decodeTotal_ = 0, decodeSent_ = 0;
@@ -195,7 +181,7 @@ private:
     uint32_t screenTicket_ = 0; // This engine's DISP:DATA? lease of the preview buffer (0: none; Backend::screenEnd).
     void endScreen();
     uint32_t screenAt_ = 0;
-    static constexpr uint32_t ScreenBytes = BmpImage::FileBytes;
+    uint32_t screenBytes_ = 0;
     uint8_t ese_ = 0, sre_ = 0;
     uint32_t generatorFaults_ = 0; // generator::Snapshot::faults as last seen (Engine::poll).
     bool generatorFaultsKnown_ = false;

@@ -1,4 +1,5 @@
 #pragma once
+#include "openosc/platform/clock_weather.hpp"
 #include "openosc/settings/preferences.hpp"
 #include "openosc/settings/tooltips.hpp"
 #include "openosc/ui/components/profile_glyph.hpp"
@@ -24,6 +25,10 @@
 namespace openosc {
 class ApplicationView {
 public:
+    void clockSaver(bool visible, int seconds, unsigned face = 0, unsigned size = 64,
+                    uint32_t color = 0xf8fafc, ClockWeather weather = {},
+                    uint32_t weatherColor = 0xa6b8ce, unsigned weatherSpeed = 40);
+    void matrixSaver(bool visible, uint32_t now);
     ApplicationView() : scope_(host_), meter_(host_), generator_(host_) {}
     void build(const Theme &theme);
     void measurement(const ApplicationState &state);
@@ -75,8 +80,10 @@ public:
     void scopeAppearance(const ScopeAppearance &appearance);
     const ScopeAppearance &scopeAppearance() const { return scopeAppearance_; }
     void multimeter(const dmm::Result &result, bool held, DataStatus status,
-                    const dmm::Statistics *statistics = nullptr) { multimeter(result, held, status, ui::MeterContext{statistics}); }
-    void multimeter(const dmm::Result &result, bool held, DataStatus status, const ui::MeterContext &context);
+                    const dmm::Statistics *statistics = nullptr) { meter_.update(result, held, status, {statistics}); }
+    void multimeter(const dmm::Result &result, bool held, DataStatus status, const ui::MeterContext &context) {
+        meter_.update(result, held, status, context);
+    }
     void generator(const generator::Snapshot &snapshot) { generator_.update(snapshot); }
     void multimeterStatus(const dmm::Result &result, bool held, DataStatus status, bool relative = false, const char *hold = nullptr) {
         meter_.status(result, held, status, relative, hold);
@@ -91,6 +98,7 @@ public:
     void softKeys(const ui::SoftKeys *keys) { if (keys) host_.parameters().context(*keys, menuKeys()); else host_.parameters().release(); }
     const ui::SoftKeys &generatorKeys(const ui::GeneratorKeys &keys) { return generator_.keys(keys); }
     void generatorActive(bool enabled);
+    void wifiConnected(bool connected);
     void usbConnected(bool connected);
     void battery(const power::BatteryState &state) { battery_.update(state); }
     void batteryDisplay(uint32_t mode);
@@ -148,10 +156,6 @@ public:
     lv_obj_t *menu() const { return menu_; } // Tests: the menu's box.
     const char *toast() const { return toastShowing() ? lv_label_get_text(toast_) : ""; } // On show now.
     bool toastShowing() const { return notice_ != Notice::None; } // A notice is on show (store(): none over another).
-    // A confirmed local change. The editor flag allows a pop-up over a Scope Channel or Trigger panel.
-    bool showAdjustment(const char *title, const char *value, uint32_t now, bool editor = false);
-    void dismissAdjustment();
-    lv_obj_t *adjustment() const { return adjustment_; } // Tests.
     // The frequency response plot (GitHub #72), hidden until shown. Shown as a menu is: the
     // host's overlay (no Scope elements drawn under it, the keys' bar at the bottom), the menu box hidden.
     ui::BodeView &bode() { return bode_; }
@@ -189,7 +193,6 @@ private:
     // popups and status shell too), the base theme on the DMM and the generator.
     const Theme &shown() const { return mode_ == MeasurementMode::Oscilloscope ? scopeTheme_ : *theme_; }
     void paintShell(); // The status shell, menu frame and toast in shown()'s colours.
-    void paintStatusIndicators();
     ui::ScreenHost host_;
     ui::BatteryIndicator battery_;
     ui::ImageBrowserView imageBrowser_;
@@ -212,8 +215,34 @@ private:
     void placeClock();
     void paintClock();
     static void drawClock(lv_event_t *event);
+    lv_obj_t *wifiIndicator_ = nullptr;
+    bool wifiConnected_ = false;
     int statusRight_ = -1; // The pill edge the indicators were last laid out for.
     bool fpsWanted_ = false, fpsVisible_ = false;
+    struct MatrixColumn {
+        uint32_t stepAt = 0;
+        uint16_t glyphSeed = 0;
+        int8_t head = 0;
+        uint8_t length = 0, period = 0;
+    };
+    static constexpr int MatrixColumns = 24;
+    MatrixColumn matrixColumns_[MatrixColumns]{};
+    uint32_t matrixSeed_ = 1, matrixFrameAt_ = 0;
+    lv_obj_t *matrixSaver_ = nullptr;
+    static void drawMatrix(lv_event_t *event);
+    unsigned matrixRandom(unsigned limit);
+    lv_obj_t *clockSaver_ = nullptr;
+    lv_obj_t *clockText_ = nullptr;
+    lv_obj_t *weatherIcon_ = nullptr;
+    lv_obj_t *weatherCity_ = nullptr;
+    lv_obj_t *weatherClock_ = nullptr;
+    lv_obj_t *weatherText_ = nullptr;
+    lv_obj_t *weatherAge_ = nullptr;
+    ClockWeather shownWeather_{};
+    lv_font_t clockSaverFont_{};
+    unsigned clockSaverFace_ = 0, clockSaverSize_ = 0;
+    uint32_t clockSaverColor_ = 0xffffffff;
+    int32_t shownClockSeconds_ = -2;
     lv_obj_t *clock_ = nullptr;
 #ifdef OPENOSC_APPLICATION
     ui::BodeView &bode_ = ui::bodeView(); // ITCM: outside main()'s stack frame.
@@ -227,9 +256,6 @@ private:
     uint8_t clockLayout_ = 0;
     uint32_t clockMode_ = RunModeCount, clockInk_ = 0; // The letter and the ink drawn.
     uint32_t toastUntil_ = 0;
-    lv_obj_t *adjustment_ = nullptr, *adjustmentTitle_ = nullptr, *adjustmentValue_ = nullptr;
-    uint32_t adjustmentUntil_ = 0;
-    bool adjustmentEditor_ = false;
     bool generatorOn_ = false;
     Notice notice_ = Notice::None;
     Tooltip noticeKind_ = Tooltip::Critical; // The kind of the notice on show.

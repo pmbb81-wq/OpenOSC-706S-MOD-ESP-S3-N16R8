@@ -81,8 +81,13 @@ void Painter::traces() {
         xy(s.xy, model_.xyCount(), traceColor(0), o.channels[0].opacity, o.channels[0].width, o.style); // CH1's trace.
         return;
     }
-    if (model_.hasReference())
-        trace(s.reference, palette_.reference, 160, 1, Style::Vectors, model_.referenceOffset(), true);
+    for (unsigned c = 0; c < 2; ++c)
+        if (model_.hasReference(c)) {
+            Trace scratch;
+            const unsigned color = model_.options().referenceColors[c];
+            trace(model_.reference(c, scratch), color ? Options::ReferenceColors[color] : palette_.reference,
+                  190, 1, Style::Vectors, model_.referenceOffset(c), true);
+        }
     // Each layer back to front: the selected channel last, over the other.
     const auto order = model_.traceOrder();
     if (o.glow)
@@ -105,8 +110,13 @@ void Painter::traces() {
     }
     if (o.showsMath() && !s.traces[MathView::TraceIndex].enabled)
         text(tr(TextId::PlotMathUnavailable), 8, 3 + counterHeight_, palette_.math, 120);
-    if (model_.hasReference())
-        text("REF", model_.viewport().width - 28, 3, palette_.reference, 28);
+    for (unsigned slot = 0; slot < 2; ++slot) {
+        const unsigned c = palette_.view.input(slot);
+        if (!model_.hasReference(c)) continue;
+        const unsigned color = model_.options().referenceColors[c];
+        text(slot ? "REF2" : "REF1", model_.viewport().width - 35 * (2 - slot), 3,
+             color ? Options::ReferenceColors[color] : palette_.reference, 35);
+    }
     if (o.averaging > 1)
         text("AVG", 8, model_.viewport().height - 14, palette_.readout, 30);
 }

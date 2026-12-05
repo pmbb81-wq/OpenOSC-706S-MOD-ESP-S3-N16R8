@@ -166,8 +166,8 @@ bool DataAccess::samplePlan(scope::SamplePlan &plan, const scope::CaptureBuffer 
 // What keeps a request from interleaving on this build and clock (InterleaveRule): the ZT706S's
 // factory rule, or the ZT703S's selectable one with the user's choice (in a probe build, the probe's
 // mode in place of it while one is set).
-scope::InterleaveConditions::Inputs DataAccess::interleaveInputs(const ScopeRequest &r, uint32_t timerHz) const {
-    return {timerHz, r.timebaseNs, r.frontend.enabled[0], r.frontend.enabled[1], r.rolling(), internalCapture(),
+scope::InterleaveConditions::Inputs DataAccess::interleaveInputs(const ScopeRequest &r) const {
+    return {TimerClock::apb1(), r.timebaseNs, r.frontend.enabled[0], r.frontend.enabled[1], r.rolling(), internalCapture(),
             generatorLoadsBus()};
 }
 bool DataAccess::interleaveSelected() const {
@@ -176,8 +176,7 @@ bool DataAccess::interleaveSelected() const {
 #endif
     return interleaveMode_ == scope::InterleaveMode::On;
 }
-uint32_t DataAccess::interleaveBlockers(const ScopeRequest &r) const { return interleaveBlockers(r, TimerClock::apb1()); }
-uint32_t DataAccess::interleaveBlockers(const ScopeRequest &r, uint32_t timerHz) const {
+uint32_t DataAccess::interleaveBlockers(const ScopeRequest &r) const {
     // On (or the probe's Interleave), Auto by the board's policy (ZT706S factory, ZT703S MKR), else Off.
     bool probing = false;
 #ifdef OPENOSC_INTERLEAVE_PROBE
@@ -185,7 +184,7 @@ uint32_t DataAccess::interleaveBlockers(const ScopeRequest &r, uint32_t timerHz)
 #endif
     const auto mode = interleaveSelected() ? scope::InterleaveMode::On
         : !probing && interleaveMode_ == scope::InterleaveMode::Auto ? scope::InterleaveMode::Auto : scope::InterleaveMode::Off;
-    return scope::InterleaveRule::blockers(board::Current::Features, mode, interleaveInputs(r, timerHz));
+    return scope::InterleaveRule::blockers(board::Current::Features, mode, interleaveInputs(r));
 }
 bool DataAccess::interleaving(const ScopeRequest &r) const { return !interleaveBlockers(r); }
 // The choice (Settings > Device > Performance > Interleave CH1) takes effect as any setting
@@ -208,42 +207,37 @@ bool DataAccess::selectInterleave(scope::InterleaveMode mode) {
     if (!scopeHeld_) configureScopeCore(request_, true);
     return false;
 }
-// A record keeps its own HIGH ADC correction. Calibration captures always use raw ADC codes.
-// Other captures use the service or factory offset on ZT706S and a measured timing on ZT703S.
+// The HIGH ADC's offset a new interleaved record takes, frozen in its metadata: the ZT706S's service
+// or factory correction; the ZT703S's measured one of the clock that runs (none of the factory's: its
+// record holds an in-phase one), 0 where none was measured and while one is being measured.
 float DataAccess::recordInterleaveOffset() const {
-    if (interleaveMeasure_.active()) return 0.f;
     if (factoryInterleave()) return interleaveOffset();
+    if (interleaveMeasure_.active()) return 0.f;
     const auto *clocked = scopeCalibration_.interleave().at(TimerClock::apb1(), adcDividerAt(TimerClock::apb1()));
     return clocked ? clocked->offset : 0.f;
 }
-const float *DataAccess::interleaveOffsetAtClock() const { return interleaveOffsetAtClock(TimerClock::apb1()); }
-const float *DataAccess::interleaveOffsetAtClock(uint32_t timerHz) const {
-    const auto *clocked = scopeCalibration_.interleave().at(timerHz, adcDividerAt(timerHz));
+const float *DataAccess::interleaveOffsetAtClock() const {
+    const auto *clocked = scopeCalibration_.interleave().at(TimerClock::apb1(), adcDividerAt(TimerClock::apb1()));
     return clocked ? &clocked->offset : nullptr;
 }
 bool DataAccess::interleaveCalibrated() const {
     return factoryInterleave() || interleaveOffsetAtClock() != nullptr;
 }
-// InterleaveOffsetMeasurement is an asynchronous bounded operation on both models:
+// The ZT703S interleave offset (InterleaveOffsetMeasurement), an asynchronous bounded operation:
 // begun only where a finite record would interleave now (the choice on, CH1 alone, Auto, not
 // HOLD, no calibration, AutoSetup or recording); the capture restarts without the correction; each
-// fresh record is taken once as serviceScopeFrames inspects it. The result is saved to the model's
-// offset profile and capture restarts with it. A failure, timeout, cancel or a change of the conditions ends
+// fresh record is taken once as serviceScopeFrames inspects it; the result is saved for the clock that
+// runs and the capture restarts with it. A failure, timeout, cancel or a change of the conditions ends
 // it with the profile in force unchanged; HOLD and records already captured are never touched.
 DataStatus DataAccess::beginInterleaveOffset(uint32_t now) {
-    if (!board::Current::Features.interleaveControl()) return DataStatus::Unsupported;
+    if (!board::Current::Features.selectableInterleave) return DataStatus::Unsupported;
     if (!calibration_.valid()) return DataStatus::Uncalibrated; // The saved offset needs a factory CRC.
-    if (interleaveMeasure_.active() || zeroBusy() || zeroBlocked_ || internalCapture() || recorder_.busy() ||
-        scopeHeld_ || holdPending_ || !active_ || stopping_ || !scopeEnabled()) return DataStatus::Busy;
-    const uint32_t coreHz = TimerClock::apb1();
-    // The single ZT706S offset is measured at the factory interleave clock.
-    if ((factoryInterleave() && coreHz != scope::InterleavePolicy::TimerHz) ||
-        !interleaving(request_) || request_.rolling() || request_.trigger.mode != scope::TriggerMode::Auto)
+    if (interleaveMeasure_.active() || zeroBusy() || internalCapture() || recorder_.busy() || scopeHeld_ ||
+        !active_ || !scopeEnabled()) return DataStatus::Busy;
+    if (!interleaving(request_) || request_.rolling() || request_.trigger.mode != scope::TriggerMode::Auto)
         return DataStatus::InvalidArgument;
-    interleaveMeasure_.begin(now, coreHz, sequence_ + 1);
+    interleaveMeasure_.begin(now, TimerClock::apb1(), sequence_ + 1);
     interleaveGeneration_ = scopeCalibration_.generation();
-    lastCalibration_ = LastCalibration::Interleave;
-    ++calibrationRuns_;
     if (configureScopeCore(request_, true)) return DataStatus::Ok;
     interleaveMeasure_.end(calibration::InterleaveOffsetMeasurement::Result::Interrupted);
     configureScopeCore(request_, true);
@@ -258,8 +252,8 @@ void DataAccess::endInterleaveOffset(calibration::InterleaveOffsetMeasurement::R
 // The conditions it was begun under: not held, the same clock, the request still interleaving (the
 // choice, CH1 alone), Auto, Scope, and the front-end offsets (zero, PWM) it began under.
 bool DataAccess::interleaveMeasureHolds(const ScopeRequest &r) const {
-    return active_ && !stopping_ && !scopeHeld_ && !recorder_.busy() && TimerClock::apb1() == interleaveMeasure_.coreHz() &&
-           interleaving(r) && !r.rolling() && r.trigger.mode == scope::TriggerMode::Auto && scopeEnabled() &&
+    return !scopeHeld_ && TimerClock::apb1() == interleaveMeasure_.coreHz() && interleaving(r) &&
+           r.trigger.mode == scope::TriggerMode::Auto && scopeEnabled() &&
            interleaveGeneration_ == scopeCalibration_.generation();
 }
 void DataAccess::serviceInterleaveOffset(uint32_t now) {
@@ -273,23 +267,16 @@ void DataAccess::serviceInterleaveOffset(uint32_t now) {
 void DataAccess::finishInterleaveOffset() {
     using Result = calibration::InterleaveOffsetMeasurement::Result;
     if (interleaveMeasure_.result() == Result::Measured) {
-        calibration::InterleaveProfile profile;
-        bool valid = true;
-        if constexpr (factoryInterleave()) {
-            profile.enabled = true;
-            profile.offset = interleaveMeasure_.offset();
-        } else {
-            profile = scopeCalibration_.interleave();
-            // Update this timing, reusing a slot only if its timing is no longer a run mode.
-            const auto current = [](uint32_t coreHz, uint32_t divider) {
-                for (const auto &mode : RunModes) if (mode.coreHz == coreHz && mode.adcDivider == divider) return true;
-                return false;
-            };
-            const uint32_t coreHz = interleaveMeasure_.coreHz();
-            valid = profile.measured(coreHz, adcDividerAt(coreHz), interleaveMeasure_.offset(), current);
-        }
+        auto profile = scopeCalibration_.interleave(); // The ZT706S fields and other clocks kept.
         profile.factoryCrc = calibration_.crc();
-        if (!valid || !saveInterleaveProfile(profile) || !scopeCalibration_.setInterleave(profile))
+        // This timing's entry; one of a timing no run mode has any more may give its place.
+        const auto current = [](uint32_t coreHz, uint32_t divider) {
+            for (const auto &mode : RunModes) if (mode.coreHz == coreHz && mode.adcDivider == divider) return true;
+            return false;
+        };
+        if (!profile.measured(interleaveMeasure_.coreHz(), adcDividerAt(interleaveMeasure_.coreHz()), interleaveMeasure_.offset(), current) ||
+            !saveInterleaveProfile(profile) ||
+            !scopeCalibration_.setInterleave(profile))
             interleaveMeasure_.end(Result::SaveFailed);
     }
     interleaveRestart_ = true; // The next pass: records with the correction in force (serviceInterleaveOffset).
@@ -299,8 +286,8 @@ void DataAccess::finishInterleaveOffset() {
 scope::FrontendSettings DataAccess::appliedFrontend(const ScopeRequest &r) const {
     auto settings=r.frontend;
     settings.interleave=interleaving(r);
-    settings.rangeBoost=settings.interleave && !r.rolling() && !interleaveMeasure_.active() &&
-        (factoryInterleave() ? interleave_.boost() : interleaveHeadroom_);
+    settings.rangeBoost=settings.interleave && !r.rolling() && (factoryInterleave() ? interleave_.boost()
+        : interleaveHeadroom_ && !interleaveMeasure_.active());
 #ifdef OPENOSC_INTERLEAVE_PROBE
     settings.sharedInput=probe_.active() && probe_.applied(probeInputs(r)) == scope::ProbeMode::SharedInput;
 #endif
@@ -310,14 +297,14 @@ scope::FrontendSettings DataAccess::appliedFrontend(const ScopeRequest &r) const
 // (the record's own analysis, bounded) for the range correction and display gain of the next capture.
 void DataAccess::observeInterleave(const scope::FrameView &frame) {
     const auto &m=frame.metadata();
-    if (m.layout != scope::Layout::InterleavedCh1 || m.rolling || interleaveMeasure_.active()) return;
+    if (m.layout != scope::Layout::InterleavedCh1 || m.rolling) return;
     if (!factoryInterleave()) {
         // Repeated rails in the acquired codes indicate a lost signal peak. Take the next
         // calibrated hardware range for new records while keeping the selected V/div on screen.
-        if (interleaveHeadroom_ || !m.channels[0].calibrated || request_.frontend.range[0] >= 10)
+        if (interleaveHeadroom_ || interleaveMeasure_.active() || !m.channels[0].calibrated || request_.frontend.range[0] >= 10)
             return;
 #if OPENOSC_BOARD == 703
-        if (matchTimerHz_) return; // Keep the physical range fixed across calibration tones.
+        if (matchCalibrating_) return; // Keep the physical range fixed across calibration tones.
 #endif
 #ifdef OPENOSC_INTERLEAVE_PROBE
         if (probe_.active()) return;
@@ -406,7 +393,7 @@ scope::ChannelMetadata DataAccess::scopeChannelFor(const ScopeRequest &request, 
     if constexpr (factoryInterleave()) {
         const auto applied = appliedFrontend(request);
         if (c < 2) range = applied.physicalRange(c);
-        if (c == 0 && applied.interleave && !request.rolling() && !interleaveMeasure_.active()) gain = interleave_.gain();
+        if (c == 0 && applied.interleave && !request.rolling()) gain = interleave_.gain();
     }
     return calibration::ChannelScale::describe(scopeCalibration_,zeroFile_.values(),!zeroTrial(),request,c,range,gain);
 }
@@ -463,20 +450,20 @@ bool DataAccess::stopCapture(bool stopClock) {
     releaseCaptureRegion();
     return true;
 }
+#if defined(__arm__)
 bool DataAccess::companionWindow(bool stopping, bool starved) {
     if (capture_.state() != scope::FrameMailbox::State::Capturing) return true;
     if (stopping) return stopCapture(false);
     if (holdPending_ || internalCapture()) return false;
     const auto &metadata = capture_.metadata();
     if (!fastTransfers(metadata.samplesPerSecond.value(), scope::pointsPerWord(metadata.layout))) return true;
-    // A starved module gets a turn from a capture whose gate is armed, waiting for an edge: Normal and
-    // Single indefinitely, Auto until its timeout (GitHub #301, #321). The capture re-arms afterwards.
-    // Auto keeps its wait. A pre-trigger fill, a triggered record and a force in flight complete first.
-    const bool waits = triggerWaiting_ || request_.trigger.mode == scope::TriggerMode::Auto;
-    if (!starved || !waits || forcePending_ || forcedSequence_ || !capture_.pauseTriggerWait()) return false;
+    // Normal and Single can remain armed indefinitely. Re-arm after giving the module a turn.
+    // Let the ordinary trigger status reach WAIT before interrupting the armed record.
+    if (!starved || !triggerWaiting_ || !capture_.pauseTriggerWait()) return false;
     releaseCaptureRegion();
     return true;
 }
+#endif
 // The memory of a capture that ended without a published record (stopped, failed, timed out) goes
 // back to the arena. A region is held only while the capture mailbox is Capturing or Ready.
 void DataAccess::releaseCaptureRegion() {

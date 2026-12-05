@@ -5,13 +5,14 @@ namespace openosc::companion::ota {
 inline constexpr char AppForm[] = R"html(
 <form class="row" id="app-update">
 <div><h3>Module application</h3><p class="hint">The module restarts after installation.</p></div>
-<div class="fields"><label>ESP32-C3 application image (.bin) <input type="file" accept=".bin" required></label></div>
+<div class="fields"><label>ESP32 application image (.bin) <input type="file" accept=".bin" required></label></div>
+<div class="fields"><label><input type="checkbox" id="allow-older"> Allow an older version than installed</label></div>
 <button>Update module app</button>
 </form>)html";
 inline constexpr char RecoveryForm[] = R"html(
 <form class="row" id="recovery-update">
 <div><h3>Module Recovery</h3><p class="hint">The module application keeps running.</p></div>
-<div class="fields"><label>ESP32-C3 Recovery image (.bin) <input type="file" accept=".bin" required></label></div>
+<div class="fields"><label>ESP32 Recovery image (.bin) <input type="file" accept=".bin" required></label></div>
 <button>Update Recovery</button>
 </form>)html";
 inline constexpr char UpdateScript[] = R"html(
@@ -57,8 +58,10 @@ function upload(path, file) {
 }
 async function install(event, recoveryImage) {
   event.preventDefault();
-  const file = event.currentTarget.querySelector('input').files[0];
+  const file = event.currentTarget.querySelector('input[type=file]').files[0];
   if (!file) return;
+  const older = document.getElementById('allow-older');
+  const downgrade = older && older.checked ? '?force=1' : '';
   const buttons = document.querySelectorAll('button');
   buttons.forEach(button => button.disabled = true);
   progress.value = 0;
@@ -67,7 +70,7 @@ async function install(event, recoveryImage) {
     if (!recoveryImage && recoveryForm) {
       statusLine.textContent = 'Starting update mode…';
       // The network can go away before the browser receives the reply to the reboot request.
-      const response = await request('/update', {method:'POST', body:file.slice(0, 288)}, 8000).catch(() => null);
+      const response = await request('/update' + downgrade, {method:'POST', body:file.slice(0, 288)}, 8000).catch(() => null);
       if (response && !response.ok) throw new Error(await response.text());
       if (!await waitFor('recovery')) {
         if (await updateStage() === 'application') throw new Error('The application is still responding. Start the update again.');
@@ -75,7 +78,7 @@ async function install(event, recoveryImage) {
       }
     }
     statusLine.textContent = 'Uploading…';
-    statusLine.textContent = await upload(recoveryImage ? '/update/recovery' : '/firmware', file);
+    statusLine.textContent = await upload(recoveryImage ? '/update/recovery' : '/firmware' + downgrade, file);
     if (!recoveryImage) {
       if (await waitFor('application')) location.reload();
       else statusLine.textContent = "Firmware verified. Reconnect to the module's Wi-Fi network and reopen the admin page to check that the application has started.";

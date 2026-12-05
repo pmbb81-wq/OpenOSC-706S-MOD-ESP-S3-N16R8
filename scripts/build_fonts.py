@@ -114,7 +114,7 @@ def plan(m):
         fallback = localized["fallback"][face]
         kept = static.get(fallback, set()) # Drawn by a static font in the chain: not generated here.
         own = sorted((set(c for c in used if c in cmap) | set(map(ord, m["converter"]["default_symbols"]))) - kept)
-        faces[face] = own
+        faces[face] = sorted(set(own) | set(map(ord, localized.get("resident_symbols", {}).get(face, ""))))
         subset = localized["static"][fallback]["fallback"] if fallback in static else fallback
         cjk[subset].update(c for c in used if c not in cmap and c not in kept)
     return faces, {k: sorted(v) for k, v in cjk.items()}

@@ -9,6 +9,7 @@
 #include "openosc/application/controller.hpp"
 #include "openosc/platform/stack_guard.hpp"
 #include "openosc/storage/layout.hpp"
+#include "openosc/companion/link.hpp"
 #include "openosc/platform/board.hpp"
 #include "openosc/platform/usb_trace.hpp"
 #include "openosc/platform/input.hpp"
@@ -120,11 +121,9 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
     view_.waveform().columnCache(&plot::applicationColumns());
     boot_diagnostics.stage = 10;
     if (uiReady_) {
-        if (prefs_.useBuiltinTheme()) themes_.loadBuiltin();
-        else themes_.reload();
+        if (!prefs_.useBuiltinTheme) themes_.reload();
         Watchdog::progress();
-        buildView();
-        view_.measurement(state_);
+        buildView(); view_.measurement(state_);
         applyBrightness();
         bootNotice(applied);
         BootTiming::mark(BootTiming::View);
@@ -146,6 +145,10 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
     if (bootStart_.armed) guardConfirmation_.armed(Board::milliseconds());
     performance_.start(DWT->CYCCNT);
     InputService::enable();
+    // Wait for the companion's power-on reset before giving it the wake pulse.
+    // Boot-guard confirmation also requires successful measurement setup; Wi-Fi doesn't.
+    unsigned companionBootAttempts = uiReady_ && prefs_.companionAutoStart ? 3 : 0;
+    uint32_t companionRetryAt = Board::milliseconds() + 1500;
     while (true) {
         const uint32_t passStart = Board::milliseconds();
         performance_.tick(DWT->CYCCNT);
@@ -160,6 +163,17 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         serviceBootGuard(now);
         usb.poll(now);
 #if defined(__arm__)
+        auto &radioBoot = companion::link();
+        const auto radioState = radioBoot.state();
+        if (!prefs_.companionAutoStart || radioState == companion::Link::State::On ||
+            shutdown_ != Shutdown::None || recoveryPending_) companionBootAttempts = 0;
+        if (companionBootAttempts &&
+            (radioState == companion::Link::State::Off || radioState == companion::Link::State::Unavailable) &&
+            int32_t(Board::milliseconds() - companionRetryAt) >= 0) {
+            --companionBootAttempts;
+            companionRetryAt = Board::milliseconds() + 5000;
+            radioBoot.start();
+        }
         serviceCompanion(Board::milliseconds(), serialEngine);
 #endif
         serviceUsbAuto(now); // USB controller Auto (GitHub #170): after the poll's host evidence.
@@ -174,6 +188,9 @@ void ApplicationController::serviceMcuTemperature(uint32_t now) {
         upload_.service();
         if (uiReady_) {
             view_.usbConnected(usb.connected());
+            const auto &radio = companion::link();
+            view_.wifiConnected(radio.state() == companion::Link::State::On &&
+                                radio.status().mode == companion::Mode::Station && radio.status().ip != 0);
             view_.uptime(data_.nowUs());
         }
         serviceAuto(now);
@@ -286,7 +303,6 @@ void ApplicationController::applyPreferences() {
     state_.scope.measurements = prefs_.scope.measurements;
     for (unsigned c = 0; c < 2; ++c) state_.scope.millivoltsPerDivision[c] = prefs_.millivolts[c];
     state_.meter.function = prefs_.meterFunction;
-    data_.referenceOutput(prefs_.generatorReference);
     configureDecoder();
     applyUsbController(Board::milliseconds()); // Reload settings JSON: only a changed mode.
     // Only the hold mode and its parameters: a cycle or snapshot never comes back by itself.
@@ -295,7 +311,6 @@ void ApplicationController::applyPreferences() {
     idle_.configure(prefs_.idle,Board::milliseconds());
     battery_.trim(prefs_.batteryGainPermille, prefs_.batteryOffsetMv);
     view_.tooltips(prefs_.tooltipsHidden); // Boot and Reload settings JSON (GitHub #108).
-    dismissDisabledAdjustment();
     view_.menuContrast(prefs_.menuContrast); // GitHub #44: the menus drawn from now on.
     // Boot and Reload settings JSON: their buildView() draws in it. A language whose fonts are missing
     // gives way to English (the notice tells why); Settings > Language offers it again.
@@ -328,7 +343,7 @@ void ApplicationController::serviceFonts(uint32_t now) {
     prefs_.language = i18n::English;
     fonts::ExternalFonts::release();
     if (!uiReady_) return;
-    rebuildView();
+    buildView();
     if (state_.settingsOpen) showSettings();
     view_.notify(Tooltip::Critical, tr(TextId::MsgLanguageFontsMissing), now);
 }
@@ -406,8 +421,7 @@ void ApplicationController::onKeys(const KeyEvents& events, uint32_t now) {
     } else if (scopeHoldKeys(events.longPress, now)) {
         // F1-F4 held on the Scope waveform screen; a hold never also gives its tap (KeyGestures).
     } else if (state_.settingsOpen) settingsKeys(keys, now);
-    else panelKeys(keys, now, !(events.repeat & (Keypad::Up | Keypad::Down | Keypad::Left | Keypad::Right)),
-                   events.repeat & ~events.shortPress);
+    else panelKeys(keys, now, !(events.repeat & (Keypad::Up|Keypad::Down|Keypad::Left|Keypad::Right)));
 }
 void ApplicationController::changed(uint32_t) { saves_.settingsChanged(); }
 // The guarded profile confirmed after its stable time (BootConfirmation); no NOR write while a host is
@@ -436,9 +450,6 @@ bool ApplicationController::SettingsStore::saveTheme() {
     // HOLD inspection belongs to the retained record. Persist the view that RUN will restore.
     if (a_.heldViewActive_) options.restoreHeldView(a_.heldView_);
     const bool saved = a_.themes_.savePlot(options);
-    // After a restore, start using saved plot options once an edit was written.
-    if (saved && a_.prefs_.theme == Preferences::ThemeMode::BuiltinDefaults)
-        a_.prefs_.theme = Preferences::ThemeMode::Builtin;
     Watchdog::progress();
     return saved;
 }
@@ -483,6 +494,7 @@ void ApplicationController::store(uint32_t now) {
 }
 void ApplicationController::queuePlotSave(uint32_t now) {
     saves_.plotChanged();
+    prefs_.useBuiltinTheme = 0;
     changed(now);
 }
 void ApplicationController::showSettings() {

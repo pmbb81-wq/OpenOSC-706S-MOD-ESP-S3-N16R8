@@ -27,23 +27,22 @@ PropertyKind MeterProperties::kind(unsigned row) const {
     case Range: case Display: case Colors: case Digits: case ThermocoupleType: case JunctionSource: case TemperatureUnit: return PropertyKind::Choice;
     case ColdJunction: return PropertyKind::Number;
     case ResetStatistics: return PropertyKind::Action;
-    case Appearance: case Layout: case Hold: case VoltageWarning: case SessionLog:
-        return PropertyKind::Page; // Own lists (MeterAppearance/MeterHold/MeterVoltageWarning/MeterLog/ArrangementProperties).
+    case Appearance: case Layout: case Hold: case SessionLog: return PropertyKind::Page; // Own lists (MeterAppearance/MeterHold/MeterLog/ArrangementProperties).
     default: return PropertyKind::Toggle;
     }
 }
 TextId MeterProperties::nameId(unsigned row) const {
     using T = TextId;
-    static constexpr T names[] = {T::MeterRangeRow, T::AnalyzeDisplay, T::MeterBaseColors, T::MeterBaseDigits, T::SettingsAppearance, T::AnalyzeLayout,
-                                  T::MeterStatistics, T::MeterBarGraph, T::MeterBarUnit, T::MeterRelative, T::HoldRow, T::VoltageWarningRow,
-                                  T::MeterResetStatistics,
+    static constexpr T names[] = {T::MeterRangeRow, T::AnalyzeDisplay, T::MeterBaseColors, T::MeterBaseDigits, T::PageAppearance, T::AnalyzeLayout,
+                                  T::MeterStatistics, T::MeterBarGraph, T::MeterBarUnit, T::MeterRelative, T::HoldRow, T::MeterResetStatistics,
                                   T::MeterCsvLogging, T::MeterSessionLog, T::MeterThermocoupleType, T::MeterJunctionSource, T::MeterManualJunction,
                                   T::MeterTemperatureUnits, T::MeterSerial};
     return row < Count ? names[row] : T::Count;
 }
 unsigned MeterProperties::options(unsigned row) const {
     switch (row) {
-    case Range: case TemperatureUnit: return 2;
+    case Range: return 2;
+    case TemperatureUnit: return unsigned(dmm::TemperatureUnit::Count);
     case ThermocoupleType: return unsigned(dmm::ThermocoupleType::Count);
     case JunctionSource: return unsigned(dmm::JunctionSource::Count);
     case Display: return MeterPreferences::Displays - (statistics_ ? 1 : 0);
@@ -66,7 +65,7 @@ unsigned MeterProperties::option(unsigned row) const {
     case SerialOutput: return serial_;
     case ThermocoupleType: return unsigned(temperature_.type);
     case JunctionSource: return unsigned(temperature_.source);
-    case TemperatureUnit: return temperature_.fahrenheit;
+    case TemperatureUnit: return unsigned(temperature_.unit);
     default: return 0;
     }
 }
@@ -83,7 +82,7 @@ void MeterProperties::optionName(unsigned row, unsigned index, char *output, siz
         i18n::copy(output, capacity, index < options(row) ? sources[index] : TextId::Count);
         break;
     }
-    case TemperatureUnit: std::snprintf(output, capacity, "%s", index ? "°F" : "°C"); break;
+    case TemperatureUnit: std::snprintf(output, capacity, "%s", index == unsigned(dmm::TemperatureUnit::Kelvin) ? "K" : index ? "°F" : "°C"); break;
     default: PropertyList::optionName(row, index, output, capacity); break;
     }
 }
@@ -101,7 +100,6 @@ void MeterProperties::value(unsigned row, char *output, size_t capacity) const {
     else if (row == Range && result_.range == dmm::RangeMode::Unknown) i18n::copy(output, capacity, TextId::Unknown);
     else if (row == SerialOutput && jackBusy_) i18n::copy(output, capacity, TextId::GeneratorOn);
     else if (row == Hold) utf8::copy(output, capacity, MeterHoldProperties::modeName(hold_));
-    else if (row == VoltageWarning) i18n::copy(output, capacity, warning_ ? TextId::On : TextId::Off);
     else if (row == SessionLog) utf8::copy(output, capacity, session_ ? "REC" : ""); // The recording mark, as on the status bar.
     else if (row == JunctionSource && temperature_.source != dmm::JunctionSource::Manual) {
         const char *source = tr(temperature_.source == dmm::JunctionSource::McuStartup ? TextId::JunctionStartup : TextId::JunctionLive);
@@ -144,7 +142,7 @@ bool MeterProperties::choose(unsigned row, unsigned index) {
     case SerialOutput: serial_ = index; break;
     case ThermocoupleType: temperature_.type = dmm::ThermocoupleType(index); break;
     case JunctionSource: temperature_.source = dmm::JunctionSource(index); break;
-    case TemperatureUnit: temperature_.fahrenheit = index != 0; break;
+    case TemperatureUnit: temperature_.unit = dmm::TemperatureUnit(index); break;
     default: return false;
     }
     return true;

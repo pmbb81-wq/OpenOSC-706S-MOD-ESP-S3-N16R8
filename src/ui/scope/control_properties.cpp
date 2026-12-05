@@ -17,9 +17,9 @@ template <class T, size_t N> unsigned indexOf(T value, const T (&choices)[N]) {
 Kind Controls::kind(unsigned row) const {
     switch (row) {
     case PeakHold: case Glow: case Visible: case Invert: case TimeCursors: case VoltageCursors:
-    case FftDc: case FftFullRate: case FftThd: case SquareGrid: return Kind::Toggle;
+    case FftDc: case FftFullRate: case SquareGrid: return Kind::Toggle;
     case Pan: case Gain: case Position: case CursorAX: case CursorBX: case CursorAY: case CursorBY: case CounterPpm: return Kind::Number;
-    case CenterTrigger: case Reference: case Clear: return Kind::Action;
+    case CenterTrigger: case Reference: case ReferenceCh2: case ReferenceBoth: case ClearReferences: case Clear: return Kind::Action;
     default: return Kind::Choice;
     }
 }
@@ -49,6 +49,10 @@ TextId Controls::nameId(unsigned row) const {
     case CursorBY: return T::ControlsCursorBLevel;
     case MathCoupling: return T::ControlsMathCoupling;
     case Clear: return T::ControlsClear;
+    case ReferenceBoth: return T::ControlsCaptureBothReferences;
+    case ClearReferences: return T::ControlsClearReferences;
+    case ReferenceColor1: return T::ControlsReferenceColor1;
+    case ReferenceColor2: return T::ControlsReferenceColor2;
     case SampleReduction: return T::ControlsSamples;
     case TraceInterpolation: return T::ControlsInterpolation;
     case FftSource: return T::ControlsFftSource;
@@ -56,8 +60,6 @@ TextId Controls::nameId(unsigned row) const {
     case FftScale: return T::ControlsFftScale;
     case FftDc: return T::ControlsFftRemoveDc;
     case FftFullRate: return T::ControlsFftFullRate;
-    case FftAverages: return T::ControlsFftAverages;
-    case FftThd: return T::ControlsFftThd;
     case CounterSource: return T::ControlsCounterSource;
     case CounterAverage: return T::ControlsCounterAverage;
     case CounterDecimals: return T::ControlsCounterDecimals;
@@ -74,7 +76,8 @@ void Controls::name(unsigned row, char *text, size_t capacity) const {
     case Gain: i18n::format<TextId::ControlsDigitalGain>(text, capacity, channelNumber); break;
     case Position: i18n::format<TextId::ControlsDigitalOffset>(text, capacity, channelNumber); break;
     case MathTrace: std::snprintf(text, capacity, "MATH"); break;
-    case Reference: i18n::format<TextId::ControlsCaptureReference>(text, capacity, channelNumber); break;
+    case Reference: case ReferenceCh2:
+        i18n::format<TextId::ControlsCaptureReference>(text, capacity, i18n::Integer{row == Reference ? 1L : 2L}); break;
     case CounterTimed: i18n::format<TextId::ControlsBelow5khz>(text, capacity, i18n::Integer(long(view.number(0)))); break; // CH1's input (TIM2).
     default: i18n::copy(text, capacity, nameId(row)); break;
     }
@@ -84,9 +87,10 @@ unsigned Controls::choices(unsigned row) const {
     case Section: return unsigned(Group::Count);
     case Channel: case FftScale: case CounterEstimate: case CounterTimed: case MathCoupling: return 2;
     case FftSource: return 1U + enabled[0] + enabled[1];
-    case View: case GridStyle: case Average: case FftWindow: case FftAverages: return 4;
+    case View: case GridStyle: case Average: case FftWindow: return 4;
     case TraceStyle: case MathTrace: case TraceInterpolation: case SampleReduction: case CounterSource: case CounterAverage: return 3;
     case CounterDecimals: return 1 + CounterOptions::MaximumDecimals - CounterOptions::MinimumDecimals + 1; // Auto, 2..6.
+    case ReferenceColor1: case ReferenceColor2: return Options::ReferenceColorCount;
     case Persistence: return sizeof Persistences / sizeof *Persistences;
     case GridBrightness: return Brightness::choices(Brightness::LowestGrid);
     case Zoom: return sizeof Zooms / sizeof *Zooms;
@@ -104,6 +108,7 @@ unsigned Controls::choice(unsigned row) const {
     case GridStyle: return unsigned(o.grid);
     case GridBrightness: return Brightness::choice(o.gridBrightness, Brightness::LowestGrid);
     case SquareGrid: return o.squareGrid;
+    case ReferenceColor1: case ReferenceColor2: return o.referenceColors[view.input(row == ReferenceColor2)];
     case Persistence: return indexOf(o.persistenceMs, Persistences);
     case Average: return indexOf(o.averaging, Averages);
     case Zoom: return o.zoomOut > 1 ? choices(row) : indexOf(o.zoom, Zooms); // Below 1x: none of the list.
@@ -124,8 +129,6 @@ unsigned Controls::choice(unsigned row) const {
     case VoltageCursors: return o.cursors.voltage;
     case FftDc: return o.spectrum.removeDc;
     case FftFullRate: return o.spectrum.fullRate;
-    case FftAverages: return indexOf(o.spectrum.averages, Averages);
-    case FftThd: return o.spectrum.thd;
     case CounterSource: return o.counter.source;
     case CounterAverage: return o.counter.average == 1 ? 0 : o.counter.average == 3 ? 1 : 2;
     case CounterEstimate: return o.counter.estimate;
@@ -176,6 +179,11 @@ void Controls::choiceName(unsigned row, unsigned i, char *text, size_t capacity)
         break;
     case CounterEstimate: take(estimates, 2); break;
     case CounterTimed: take(timings, 2); break;
+    case ReferenceColor1: case ReferenceColor2: {
+        static constexpr const char *names[] = {"Theme", "Violet", "Cyan", "Pink", "Amber", "White"};
+        if (i < Options::ReferenceColorCount) std::snprintf(text, capacity, "%s", names[i]);
+        break;
+    }
     case Persistence: {
         const auto autoDensity = [](const ChannelOptions &channel) { return channel.graded() && !channel.hasDensityDuration(); };
         if (i < choices(row) && Persistences[i] == InfinitePersistence) i18n::copy(text, capacity, T::ControlsInfinite);
@@ -186,10 +194,6 @@ void Controls::choiceName(unsigned row, unsigned i, char *text, size_t capacity)
         break;
     }
     case Average: std::snprintf(text, capacity, "%u", i < choices(row) ? Averages[i] : options.averaging); break;
-    case FftAverages: // Off, then the frame counts.
-        if (i && i < choices(row)) std::snprintf(text, capacity, "%u", Averages[i]);
-        else i18n::copy(text, capacity, i ? T::Count : T::Off);
-        break;
     case GridBrightness: // A value between the steps (choices()) as it is.
         std::snprintf(text, capacity, "%u%%", i < choices(row) ? Brightness::percent(i, Brightness::LowestGrid) : options.gridBrightness);
         break;

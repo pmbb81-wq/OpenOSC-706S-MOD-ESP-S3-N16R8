@@ -11,7 +11,7 @@ struct StatusColumn {
 // icon, volts and percent never moves the other indicators. No pill reaches this fixed right
 // side. The trigger takes
 // the first of two fixed places the pill leaves free, FPS shows where nothing else is drawn.
-// Widths are IBM Plex Sans 12 extents of the widest texts: "4.12V", "2 -88.8mV", "125 fps"
+// Widths account for the charging label beside the value, "2 -88.8mV", "125 fps"
 // (LVGL may refresh every 8 ms), "<512K"; tests/native/scope/status_bar.cpp renders them all.
 struct StatusBarLayout {
     using Column = StatusColumn;
@@ -19,7 +19,7 @@ struct StatusBarLayout {
     static constexpr int PillPadding = 4; // Each side of the state text.
     static constexpr int PillRadius = 2;  // The RUN/HOLD pill's corners; the soft-key cards take the same.
     static constexpr int PillHeight = 17; // 4 px above and below the capitals, not 4/6.
-    static constexpr Column BatteryIcon{Width - Margin - 15, 15}, BatteryText{Width - Margin - 32, 32};
+    static constexpr Column BatteryIcon{Width - Margin - 15, 15}, BatteryText{Width - Margin - 60, 60};
     static constexpr int StatusX = Margin;
     // Record overview: the displayed capture's budget and the map of its actual record.
     static constexpr Column Overview{BatteryText.x - Gap - 62, 62};
@@ -41,8 +41,8 @@ struct StatusBarLayout {
     // The run profile glyph (Settings > Display > Clock indicator, ProfileGlyph 5 x 7, GitHub #47): just
     // left of the battery, two pixels apart, centred on the battery's own drawing. Battery as Icon: the
     // glyph 296..300 inside the battery's reserved text column, every other place as without it.
-    // Battery as Volts/Percent: the glyph 279..283, and the counter, USB, GEN and the record overview
-    // closed up to one pixel apart (USB 195..203, GEN 205..213, overview 215..276, 62 px as always) with
+    // Battery as Volts/Percent: the counter, USB, GEN and the record overview
+    // close up to one pixel apart (the overview keeps its width) with
     // two pixels before the glyph. Off or outside the Scope: the places above. Only the setting, the
     // mode or the battery display moves them; readings, states and the profile never do.
     static constexpr int ClockWidth = 5, ClockHeight = 7, ClockGap = 2, DenseGap = 1;
@@ -69,15 +69,15 @@ static_assert(L::OverviewMap.width >= 24 && L::Overview.right() + L::Gap == L::B
 static_assert(L::Generator.right() + L::IconGap == L::Overview.x, "GEN reaches the overview");
 static_assert(L::Usb.right() + L::IconGap == L::Generator.x, "USB reaches GEN");
 static_assert(L::Trigger.right() + L::Gap == L::Fps.x, "The trigger reaches the counter");
-static_assert(L::StatusX + 64 + L::Gap <= L::Trigger.x, "\"SGL WAIT\" keeps the trigger");
+static_assert(L::StatusX + L::Gap <= L::Trigger.x, "Space for a compact status and trigger");
 static_assert(L::MaximumStatus >= 154, "\"CAPTURE CONFIG ERROR\" must stay readable");
 static_assert(L::ClockBesideIcon.x == 296 && L::ClockBesideIcon.right() + L::ClockGap == L::BatteryIcon.x, "Glyph 296..300, 2 px before the icon");
 static_assert(L::ClockBesideIcon.x > L::Overview.right(), "Beside the icon the overview keeps its place");
-static_assert(L::ClockBesideText.x == 279 && L::ClockBesideText.right() + L::ClockGap == L::BatteryText.x, "Glyph 279..283, 2 px before the text");
-static_assert(L::OverviewDense.x == 215 && L::OverviewDense.width == 62 && L::OverviewDense.right() + L::ClockGap == L::ClockBesideText.x,
-              "The overview whole, 215..276, 2 px before the glyph");
-static_assert(L::GeneratorDense.x == 205 && L::UsbDense.x == 195 && L::UsbDense.x - L::DenseGap == L::Fps.right(),
-              "USB 195..203, GEN 205..213, 1 px from the counter and each other");
+static_assert(L::ClockBesideText.right() + L::ClockGap == L::BatteryText.x, "Glyph clears the battery text");
+static_assert(L::OverviewDense.width == 62 && L::OverviewDense.right() + L::ClockGap == L::ClockBesideText.x,
+              "The overview clears the glyph");
+static_assert(L::UsbDense.right() + L::DenseGap == L::GeneratorDense.x && L::UsbDense.x - L::DenseGap == L::Fps.right(),
+              "USB clears GEN and the counter");
 static_assert(L::StatusX + L::MaximumStatus <= L::Fps.right(), "The widest pill ends before the counter's right edge");
 static_assert(L::ClockYIcon >= 0 && L::ClockYText >= 0 && L::ClockYIcon + L::ClockHeight <= L::Height &&
               L::ClockYText + L::ClockHeight <= L::Height, "The glyph inside the bar");

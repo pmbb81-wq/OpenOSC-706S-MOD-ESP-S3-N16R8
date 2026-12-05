@@ -11,8 +11,7 @@ namespace openosc {
 [[noreturn]] void RecoveryController::run(bool faulted) {
     views_.menu(selected_, 0, 0, "INITIALIZING STORAGE...");
     Watchdog::heartbeat();
-    norReady_ = nor_.initialize();
-    storageReady_ = norReady_ && disk_.initialize();
+    storageReady_ = nor_.initialize() && disk_.initialize();
     Watchdog::progress();
     if (!installName_[0]) {
         if (storageReady_) {
@@ -55,7 +54,7 @@ void RecoveryController::message(const char* title, const char* detail) {
     views_.message(title, detail);
 }
 void RecoveryController::showMain() {
-    const char* status = disk_.error();
+    const char* status = nor_.error();
     if (storageReady_) {
         status = fs_.unmount() && usb_.start() ? "USB DISK AVAILABLE" : "USB DISK START FAILED";
     }
@@ -81,7 +80,7 @@ bool RecoveryController::openVolume(const char* branch) {
         if (branch == storage::Layout::Update) updateFolderError_ = false;
         return true;
     }
-    RecoveryVolume::detail(volume, branch, disk_.error(), detail_, sizeof detail_);
+    RecoveryVolume::detail(volume, branch, nor_.error(), detail_, sizeof detail_);
     message(RecoveryVolume::title(volume.status), detail_);
     return false;
 }

@@ -1,0 +1,12 @@
+/opt/pyvenv/bin/python: No module named platformio
+Traceback (most recent call last):
+  File "/tmp/openosc_port/OpenOSC-main/scripts/build_firmware.py", line 171, in <module>
+    main()
+    ~~~~^^
+  File "/tmp/openosc_port/OpenOSC-main/scripts/build_firmware.py", line 161, in main
+    subprocess.run([*pio_command(), "run", "-d", str(ESP), "-e", app_environment, "-e", recovery_environment], cwd=ROOT, check=True)
+    ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 577, in run
+    raise CalledProcessError(retcode, process.args,
+                             output=stdout, stderr=stderr)
+subprocess.CalledProcessError: Command '['/opt/pyvenv/bin/python', '-m', 'platformio', 'run', '-d', '/tmp/openosc_port/OpenOSC-main/src/esp32c3', '-e', 'esp32s3-n16r8', '-e', 'esp32s3-recovery']' returned non-zero exit status 1.

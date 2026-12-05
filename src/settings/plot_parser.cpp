@@ -56,9 +56,9 @@ bool legacyTriggerPosition(JsonObjectConst object) {
 } // namespace
 bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
     auto o = output;
+    if (!integer(object, "ref1_color", o.referenceColors[0]) ||
+        !integer(object, "ref2_color", o.referenceColors[1])) return false;
     o.spectrum.fullRate = false; // An older plot without fft.full_rate uses whole-record decimation.
-    o.spectrum.averages = 1;     // GitHub #335: written only when on; a plot without it has FFT averages Off.
-    o.spectrum.thd = false;
     o.squareGrid = false;        // GitHub #223: written only when on; a plot without it has the 10 x 8 grid.
     o.counter.decimals = plot::CounterOptions::AutoDecimals; // GitHub #229: written only when not Auto.
     for (auto &c : o.channels) c.densityDuration = 0; // Older plots use Auto.
@@ -91,13 +91,12 @@ bool PlotJson::parse(JsonObjectConst object, plot::Options &output) {
         if (!object["fft"].is<JsonObjectConst>()) return false;
         const auto input=object["fft"].as<JsonObjectConst>();
         constexpr const char *windows[]={"rectangular","hann","hamming","blackman"}, *scales[]={"linear","dbfs"};
-        bool removeDc=o.spectrum.removeDc, fullRate=false, thd=false;
+        bool removeDc=o.spectrum.removeDc, fullRate=false;
         if (!integer(input,"channel",o.spectrum.channel) || !choice(input,"window",o.spectrum.window,windows) ||
             !choice(input,"scale",o.spectrum.scale,scales) || !flag(input,"remove_dc",removeDc) ||
-            !flag(input,"full_rate",fullRate) || !integer(input,"averages",o.spectrum.averages) || !flag(input,"thd",thd)) return false;
+            !flag(input,"full_rate",fullRate)) return false;
         o.spectrum.removeDc=removeDc;
         o.spectrum.fullRate=fullRate;
-        o.spectrum.thd=thd;
     }
     if (object.containsKey("counter")) {
         if (!object["counter"].is<JsonObjectConst>()) return false;

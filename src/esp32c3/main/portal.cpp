@@ -1,13 +1,22 @@
 #include "portal.hpp"
+#include "http_auth.hpp"
 #include "http_origin.hpp"
 #include "http_fields.hpp"
 #include "file_portal.hpp"
-#include "local_name.hpp"
 #include "network_identity.hpp"
 #include "ota/boot.hpp"
 #include "ota/upload.hpp"
 #include "ota/web_network.hpp"
 #include "portal_page.hpp"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "theme_gallery.hpp"
+#include "live_lcd.hpp"
+#include "battery_soc.hpp"
+#include "motherboard.hpp"
+#endif
+#if CONFIG_IDF_TARGET_ESP32S3 && !OPENOSC_PANEL_BUNDLE
+#include "dmm_page.hpp"
+#endif
 #include "freertos/task.h"
 #include "lwip/sockets.h"
 #include <cstring>
@@ -19,45 +28,6 @@
 namespace openosc::companion {
 using web::field;
 using web::number;
-
-namespace {
-bool readForm(httpd_req_t *req, char *form, size_t capacity) {
-    if (!req->content_len || req->content_len >= capacity) return false;
-    size_t size = 0;
-    while (size < req->content_len) {
-        const int got = httpd_req_recv(req, form + size, req->content_len - size);
-        if (got <= 0) return false;
-        size += got;
-    }
-    form[size] = 0;
-    return !std::memchr(form, 0, size);
-}
-
-uint32_t localIpv4(httpd_req_t *req) {
-    sockaddr_storage address{};
-    socklen_t size = sizeof address;
-    if (getsockname(httpd_req_to_sockfd(req), reinterpret_cast<sockaddr *>(&address), &size) != 0) return 0;
-    if (address.ss_family == AF_INET)
-        return ntohl(reinterpret_cast<const sockaddr_in &>(address).sin_addr.s_addr);
-#if CONFIG_LWIP_IPV6
-    if (address.ss_family == AF_INET6) {
-        const auto &ip = reinterpret_cast<const sockaddr_in6 &>(address).sin6_addr;
-        if (IN6_IS_ADDR_V4MAPPED(&ip)) {
-            uint32_t ipv4;
-            std::memcpy(&ipv4, ip.s6_addr + 12, sizeof ipv4);
-            return ntohl(ipv4);
-        }
-    }
-#endif
-    return 0;
-}
-
-bool localAdminOrigin(httpd_req_t *req) {
-    char origin[80];
-    return httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof origin) == ESP_OK &&
-           LocalName::matchesHttpOrigin(origin, localIpv4(req));
-}
-}
 
 #if OPENOSC_PANEL_BUNDLE
 namespace {
@@ -93,7 +63,40 @@ esp_err_t Portal::redirect(httpd_req_t *req, httpd_err_code_t) {
     return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Page not found");
 }
 esp_err_t Portal::serve(httpd_req_t *req) {
+    if (!portalAuthorized(req, network_.portalPassword())) return portalChallenge(req);
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (req->method == HTTP_GET && web::themePath(req->uri, "/motherboard")) {
+        httpd_resp_set_type(req, "text/html; charset=utf-8");
+        return httpd_resp_send(req, web::Motherboard, sizeof web::Motherboard - 1);
+    }
+    if (req->method == HTTP_GET && web::themePath(req->uri, "/battery-soc")) {
+        httpd_resp_set_type(req, "text/html; charset=utf-8");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        return httpd_resp_send(req, web::BatterySoc, sizeof web::BatterySoc - 1);
+    }
+    if (req->method == HTTP_GET && web::themePath(req->uri, "/live-lcd")) {
+        httpd_resp_set_type(req, "text/html; charset=utf-8");
+        return httpd_resp_send(req, web::LiveLcd, sizeof web::LiveLcd - 1);
+    }
+    if (req->method == HTTP_GET && web::themeRoute(req->uri)) return web::serveThemes(req);
+#endif
     if (req->method == HTTP_GET) {
+        if (!std::strcmp(req->uri, "/lcd/brightness")) return lcdBrightness(req, files_);
+#if OPENOSC_PANEL_BUNDLE
+        // Older bookmarks and links keep working: the Fyfar panel replaced the built-in DMM page.
+        if (!std::strcmp(req->uri, "/dmm")) {
+            httpd_resp_set_status(req, "302 Found");
+            httpd_resp_set_hdr(req, "Location", "/panel/");
+            return httpd_resp_send(req, nullptr, 0);
+        }
+#endif
+#if CONFIG_IDF_TARGET_ESP32S3 && !OPENOSC_PANEL_BUNDLE
+        if (!std::strcmp(req->uri, "/dmm")) {
+            httpd_resp_set_type(req, "text/html; charset=utf-8");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            return httpd_resp_send(req, web::DmmPage, sizeof web::DmmPage - 1);
+        }
+#endif
 #if OPENOSC_PANEL_BUNDLE
         const std::string_view uri(req->uri);
         const auto path = uri.substr(0, uri.find('?'));
@@ -105,15 +108,53 @@ esp_err_t Portal::serve(httpd_req_t *req) {
             return httpd_resp_send(req, nullptr, 0);
         }
 #endif
-        if (!std::strcmp(req->uri, "/signal")) return web::signalLevels(req, signal_.load());
-        return std::strcmp(req->uri, "/") ? ota::updateStatus(req, "application") : settingsPage(req);
+        if (!std::strcmp(req->uri, "/weather/interval")) {
+            char minutes[4];
+            std::snprintf(minutes, sizeof minutes, "%u", unsigned(weather_.interval()));
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            return httpd_resp_sendstr(req, minutes);
+        }
+        if (!std::strcmp(req->uri, "/weather/city")) {
+            const auto city = weather_.city();
+            httpd_resp_set_type(req, "text/plain; charset=utf-8");
+            httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+            return httpd_resp_sendstr(req, city.name);
+        }
+        return std::strcmp(req->uri, "/") ? ota::updateStatus(req, "application") :
+            web::settings(req, network_.wifiPower(), network_.developmentAllowed(), network_.developmentEnabled(),
+                          swdReady_.load(), swdFailed_.load());
     }
     if (!httpSameOrigin(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid origin");
+#if CONFIG_IDF_TARGET_ESP32S3
+    if (web::themePath(req->uri, "/themes/apply")) {
+        if (req->content_len) {
+            constexpr size_t MaxThemeBytes = 10240;
+            if (req->content_len > MaxThemeBytes)
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Theme JSON exceeds 10 KiB");
+            std::unique_ptr<char[]> json(new (std::nothrow) char[req->content_len + 1]);
+            if (!json) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+            size_t received = 0;
+            while (received < req->content_len) {
+                const int got = httpd_req_recv(req, json.get() + received, req->content_len - received);
+                if (got <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Could not read the theme body");
+                received += got;
+            }
+            if (std::memchr(json.get(), 0, received))
+                return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid theme JSON");
+            json[received] = 0;
+            return applyLcdTheme(req, files_, json.get());
+        }
+        uint32_t id;
+        if (!web::themeId(req->uri, id))
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid theme ID");
+        const auto *selected = web::findTheme(id);
+        if (id && !selected) return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Unknown theme");
+        return applyLcdTheme(req, files_, selected ? selected->json : nullptr);
+    }
+#endif
     if (!std::strcmp(req->uri, "/files")) return serveFiles(req, files_);
     if (!std::strcmp(req->uri, "/update")) return update(req, false);
     if (!std::strcmp(req->uri, "/update/recovery")) return update(req, true);
-    if (!std::strcmp(req->uri, "/remote")) return remoteSettings(req);
-    if (!std::strcmp(req->uri, "/scpi-hosts")) return scpiHostSettings(req);
     if (!std::strcmp(req->uri, "/swd")) {
         if (req->content_len) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Unexpected request body");
         if (!network_.developmentEnabled()) {
@@ -134,7 +175,42 @@ esp_err_t Portal::serve(httpd_req_t *req) {
         return httpd_resp_sendstr(req, "Development Mode requires an active RDP0 instrument link.");
     }
     char form[384];
-    if (!readForm(req, form, sizeof form)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid form");
+    if (!req->content_len || req->content_len >= sizeof form)
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid form size");
+    size_t size = 0;
+    while (size < req->content_len) {
+        const int got = httpd_req_recv(req, form + size, req->content_len - size);
+        if (got <= 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Could not read the form");
+        size += got;
+    }
+    form[size] = 0;
+    if (!std::strcmp(req->uri, "/lcd/brightness")) {
+        uint32_t value;
+        if (!number(form, "percent", value, 100) || !files::brightnessChoice(value))
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid LCD brightness");
+        const auto percent = uint8_t(value);
+        return lcdBrightness(req, files_, &percent);
+    }
+    if (!std::strcmp(req->uri, "/weather/interval")) {
+        uint32_t minutes;
+        if (!number(form, "minutes", minutes, 60) || !minutes)
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid refresh interval");
+        if (!weather_.saveInterval(uint8_t(minutes)))
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Interval could not be saved");
+        return httpd_resp_sendstr(req, "OK");
+    }
+    if (!std::strcmp(req->uri, "/weather")) {
+        Weather::City city;
+        uint32_t latitude, longitude;
+        if (!field(form, "city", city.name, sizeof city.name) || !*city.name ||
+            std::strspn(city.name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .-") != std::strlen(city.name) ||
+            !number(form, "lat", latitude, 18000000) || !number(form, "lon", longitude, 36000000))
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid weather city");
+        city.latitude = int32_t(latitude) - 9000000;
+        city.longitude = int32_t(longitude) - 18000000;
+        if (!weather_.save(city)) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "City could not be saved");
+        return httpd_resp_sendstr(req, "OK");
+    }
     PortalRequest command{};
     uint32_t a = 0, b = 0, c = 0;
     bool valid = false;
@@ -160,6 +236,9 @@ esp_err_t Portal::serve(httpd_req_t *req) {
     } else if (!std::strcmp(req->uri, "/ap-password")) {
         command.action = PortalRequest::Action::ApPassword;
         valid = field(form, "password", command.password, sizeof command.password) && validApPassword(command.password);
+    } else if (!std::strcmp(req->uri, "/portal")) {
+        command.action = PortalRequest::Action::PortalPassword;
+        valid = field(form, "password", command.password, sizeof command.password); // An empty value clears it.
     } else if (development) {
         command.action = PortalRequest::Action::Development;
         valid = number(form, "mode", a, 1);
@@ -172,8 +251,10 @@ esp_err_t Portal::serve(httpd_req_t *req) {
     if (!valid || !network_.canSubmit()) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Settings could not be queued");
     using Action = PortalRequest::Action;
     const bool apPassword = command.action == Action::ApPassword;
-    const bool services = command.action == Action::Services || command.action == Action::Time || development;
+    const bool portalPassword = command.action == Action::PortalPassword;
+    const bool services = portalPassword || command.action == Action::Services || command.action == Action::Time || development;
     const char *message = apPassword ? "Reconnect with the new password when using the access point."
+        : portalPassword ? "The pages will ask for this password. Keep it safe: losing it needs a factory reset of the module."
         : command.action == Action::Join || command.action == Action::Mode
             ? "Reconnect to the selected network if this page becomes unavailable."
             : "Return to settings to see the current values.";
@@ -187,59 +268,6 @@ esp_err_t Portal::serve(httpd_req_t *req) {
     return sent;
 }
 
-esp_err_t Portal::settingsPage(httpd_req_t *req) {
-    char hosts[ScpiTrustedHosts::TextBytes];
-    trustedScpiHosts_.text(hosts);
-    return web::settings(req, network_.wifiPower(), signal_.load(), network_.developmentAllowed(), network_.developmentEnabled(),
-                         swdReady_.load(), swdFailed_.load(), remote_.enabled(), remote_.connected(), hosts);
-}
-
-esp_err_t Portal::scpiHostSettings(httpd_req_t *req) {
-    if (!localAdminOrigin(req)) {
-        httpd_resp_set_status(req, "403 Forbidden");
-        return httpd_resp_sendstr(req, "Open the Wireless Module admin page at openosc.local or its IPv4 address to edit trusted hostnames.");
-    }
-    // The browser can encode each character as %XX and sends textarea line endings as CRLF.
-    constexpr size_t MaxFormBytes = 3 * ScpiTrustedHosts::InputBytes + sizeof "hosts=";
-    if (req->content_len >= MaxFormBytes)
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "The hostname list is too long.");
-    const size_t capacity = req->content_len + 1;
-    std::unique_ptr<char[]> form(new (std::nothrow) char[capacity]);
-    if (!form) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not read the hostname list.");
-    // Decode in place. The output begins before the encoded value and never grows ahead of it.
-    if (!readForm(req, form.get(), capacity) || !field(form.get(), "hosts", form.get(), capacity))
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid hostname form.");
-    switch (trustedScpiHosts_.save(form.get())) {
-    case ScpiTrustedHosts::SaveResult::Saved:
-        return web::accepted(req, "Trusted SCPI hostnames saved.", "services");
-    case ScpiTrustedHosts::SaveResult::Invalid:
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Enter one plain DNS hostname per line within the list limit.");
-    case ScpiTrustedHosts::SaveResult::StorageFailure:
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not save trusted SCPI hostnames.");
-    }
-    return ESP_FAIL;
-}
-
-esp_err_t Portal::remoteSettings(httpd_req_t *req) {
-    wifi_mode_t mode;
-    if (esp_wifi_get_mode(&mode) != ESP_OK || mode == WIFI_MODE_NULL || !localAdminOrigin(req)) {
-        httpd_resp_set_status(req, "403 Forbidden");
-        return httpd_resp_sendstr(req, "Open the Wireless Module admin page at openosc.local or its IPv4 address to configure internet access.");
-    }
-    RemoteSettings settings;
-    char form[3 * sizeof settings.url + sizeof settings.token + 32];
-    uint32_t enabled;
-    if (!readForm(req, form, sizeof form) || !number(form, "enabled", enabled, 1) ||
-        (enabled && (!field(form, "url", settings.url, sizeof settings.url) ||
-                     !field(form, "token", settings.token, sizeof settings.token) || !settings.valid())))
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Enter a WSS URL with a path and a URL-safe token of 32 to 127 characters.");
-    if (!remote_.configure(settings))
-        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not save remote access settings.");
-    const char *message = enabled ? (mode == WIFI_MODE_STA ? "Relay settings saved." : "Switch to Station mode to connect to the relay.")
-                                  : "Remote access is off.";
-    return web::accepted(req, message, "services");
-}
-
 esp_err_t Portal::update(httpd_req_t *req, bool recovery) {
     updating_.store(true);
     const struct ClearActivity {
@@ -251,7 +279,8 @@ esp_err_t Portal::update(httpd_req_t *req, bool recovery) {
         return httpd_resp_sendstr(req, "Recovery verified and installed.");
     }
     if (!ota::applicationProbe(req))
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Select the unmerged ESP32-C3 companion application .bin.");
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+            "Select the unmerged ESP32 companion application .bin. An older version needs Allow an older version.");
     if (!ota::webRecoveryAvailable())
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Update Recovery from this page before updating the companion.");
     ota::WebNetwork network;
@@ -270,14 +299,19 @@ void Portal::poll(bool up, bool swdReady) {
     if (!up) { stop(); return; }
     if (server_) return;
     static constexpr const char *Paths[] = {
-        "/", "/mode", "/join", "/services", "/remote", "/scpi-hosts", "/development", "/swd", "/time",
-        "/tx-power", "/ap-password", "/files", "/update", "/update/recovery", "/update/status", "/signal",
+#if CONFIG_IDF_TARGET_ESP32S3
+        "/themes", "/themes/preview", "/themes/json", "/themes/archive.js", "/themes/apply", "/live-lcd", "/battery-soc", "/motherboard",
+#endif
+        "/", "/mode", "/join", "/services", "/development", "/swd", "/time", "/tx-power", "/ap-password", "/portal", "/files", "/update", "/update/recovery", "/update/status", "/weather", "/weather/city", "/weather/interval",
+#if CONFIG_IDF_TARGET_ESP32S3 || OPENOSC_PANEL_BUNDLE
+        "/dmm",
+#endif
 #if OPENOSC_PANEL_BUNDLE
         "/panel", "/panel/", "/panel/download",
 #endif
     };
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = std::size(Paths);
+    config.max_uri_handlers = std::size(Paths) + 3; // GET and POST for brightness, plus POST for weather interval
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 4;
     config.stack_size = 6144;
@@ -292,12 +326,25 @@ void Portal::poll(bool up, bool swdReady) {
     if (httpd_start(&server_, &config) != ESP_OK) return;
     for (const char *path : Paths) {
         httpd_uri_t route{};
-        const bool read = !std::strcmp(path, "/") || !std::strcmp(path, "/update/status") || !std::strcmp(path, "/signal") ||
-                          !std::strncmp(path, "/panel", 6);
+        const bool read = !std::strcmp(path, "/motherboard") || !std::strcmp(path, "/battery-soc") || !std::strcmp(path, "/live-lcd") || !std::strcmp(path, "/themes") || !std::strcmp(path, "/themes/preview") || !std::strcmp(path, "/themes/json") || !std::strcmp(path, "/themes/archive.js") || !std::strcmp(path, "/") || !std::strcmp(path, "/dmm") ||
+            !std::strcmp(path, "/update/status") || !std::strcmp(path, "/weather/city") ||
+            !std::strcmp(path, "/weather/interval") || !std::strncmp(path, "/panel", 6);
         route.uri = path; route.method = read ? HTTP_GET : HTTP_POST;
         route.handler = request; route.user_ctx = this;
         if (httpd_register_uri_handler(server_, &route) != ESP_OK) { stop(); return; }
     }
+    for (auto method : {HTTP_GET, HTTP_POST}) {
+        httpd_uri_t brightness{};
+        brightness.uri = "/lcd/brightness";
+        brightness.method = method;
+        brightness.handler = request;
+        brightness.user_ctx = this;
+        if (httpd_register_uri_handler(server_, &brightness) != ESP_OK) { stop(); return; }
+    }
+    httpd_uri_t interval{};
+    interval.uri = "/weather/interval"; interval.method = HTTP_POST;
+    interval.handler = request; interval.user_ctx = this;
+    if (httpd_register_uri_handler(server_, &interval) != ESP_OK) { stop(); return; }
     httpd_register_err_handler(server_, HTTPD_404_NOT_FOUND, redirect);
     files_.online(true);
 }

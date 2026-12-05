@@ -14,6 +14,20 @@
 
 namespace openosc {
 namespace {
+WeatherCondition weatherCondition(uint8_t code, bool day) {
+    switch (code) {
+    case 0: return day ? WeatherCondition::Clear : WeatherCondition::ClearNight;
+    case 1: case 2: return day ? WeatherCondition::PartlyCloudy : WeatherCondition::PartlyCloudyNight;
+    case 3: return WeatherCondition::Cloudy;
+    case 45: case 48: return WeatherCondition::Fog;
+    case 51: case 53: case 55: case 56: case 57: case 61: case 63: case 65:
+    case 66: case 67: case 80: case 81: case 82: return WeatherCondition::Rain;
+    case 71: case 73: case 75: case 77: case 85: case 86: return WeatherCondition::Snow;
+    case 95: case 96: case 99: return WeatherCondition::Thunder;
+    default: return WeatherCondition::Unavailable;
+    }
+}
+
 using companion::Command;
 using companion::Flag;
 using companion::Link;
@@ -22,21 +36,10 @@ using ui::PropertyKind;
 
 constexpr Mode WifiModes[] = {Mode::Off, Mode::AccessPoint, Mode::Station};
 
-void signalValue(int8_t dbm, char *out, size_t size) {
-    const auto quality = companion::signalQuality(dbm);
-    if (quality == companion::SignalQuality::Unavailable) {
-        i18n::copy(out, size, TextId::NotAvailable);
-        return;
-    }
-    using T = TextId;
-    static constexpr T names[] = {T::Count, T::CompanionSignalGood, T::CompanionSignalFair, T::CompanionSignalWeak};
-    i18n::format<T::CompanionSignalValue>(out, size, i18n::Integer(dbm), tr(names[unsigned(quality)]));
-}
-
 class CompanionRows final : public ui::PropertyList {
 public:
     enum class Page { Main, Scan, Password };
-    enum Row { Power, WirelessSwd, Wifi, TxPower, WifiSignal, Networks, Tcp, Ble, BleSignal, Idle, Sync, Utc,
+    enum Row { Power, WirelessSwd, Wifi, TxPower, Networks, Tcp, Ble, Idle, Sync, Utc,
                Network, Address, ApPassword, Pin, Development, MainCount };
     enum PasswordRow { Character, AddCharacter, DeleteCharacter, Connect, PasswordCount };
 
@@ -77,15 +80,10 @@ public:
     TextId nameId(unsigned row) const override {
         using T = TextId;
         static constexpr T names[] = {T::CompanionPower, T::CompanionWirelessSwd, T::CompanionWifiMode, T::CompanionTxPower,
-            T::CompanionWifiSignal, T::CompanionFindNetworks, T::CompanionWifiScpi, T::CompanionBluetooth,
-            T::CompanionBleSignal, T::CompanionSleepIdle, T::CompanionSyncTime,
+            T::CompanionFindNetworks, T::CompanionWifiScpi, T::CompanionBluetooth, T::CompanionSleepIdle, T::CompanionSyncTime,
             T::CompanionUtc, T::CompanionNetwork, T::CompanionAddress, T::CompanionApPassword, T::CompanionBlePin, T::CompanionDevelopment};
         static constexpr T actions[] = {T::CompanionCharacter, T::CompanionAddCharacter, T::CompanionDeleteLast, T::CompanionConnect};
-        if (page == Page::Main) {
-            if (row >= count()) return T::Count;
-            const auto item = mainRow(row);
-            return item == WifiSignal && link().status().mode == Mode::AccessPoint ? T::CompanionApSignal : names[item];
-        }
+        if (page == Page::Main) return row < count() ? names[mainRow(row)] : T::Count;
         if (page == Page::Scan) return row ? T::Count : T::MsgScanAgain; // A network's own name: name().
         return row < PasswordCount ? actions[row] : T::Count;
     }
@@ -118,9 +116,6 @@ public:
             if (utc) std::snprintf(out, size, "%02lu:%02lu:%02lu", (unsigned long)(utc / 3600 % 24),
                                   (unsigned long)(utc / 60 % 60), (unsigned long)(utc % 60));
             else i18n::copy(out, size, TextId::CompanionUnsynced);
-        } else if (item == WifiSignal || item == BleSignal) {
-            const auto signals = link().signals();
-            signalValue(item == WifiSignal ? signals.wifi : signals.ble, out, size);
         } else if (link().state() == Link::State::On || link().state() == Link::State::Debug) {
             switch (item) {
             case Network: std::snprintf(out, size, "%s", status.ssid); break;
@@ -250,7 +245,12 @@ void ApplicationController::companionKeys(uint32_t keys, uint32_t now) {
                     view_.notify(Tooltip::Unavailable, tr(TextId::MsgDevelopmentModeKeepsPowerOn), now);
                     return;
                 }
-                accepted = link.active() ? link.stop() : link.start();
+                const bool turnOn = !link.active();
+                accepted = turnOn ? link.start() : link.stop();
+                if (accepted && prefs_.companionAutoStart != turnOn) {
+                    prefs_.companionAutoStart = turnOn;
+                    changed(now);
+                }
             }
             if (item == Menu::WirelessSwd) accepted = link.request(Command::PrepareSwd);
             if (item == Menu::Networks) {
@@ -296,16 +296,77 @@ void ApplicationController::serviceCompanion(uint32_t now, scpi::Engine &engine)
     companion::serviceFileStorage(now, storageReady, storageReady && !shots_.busy() &&
         !data_.scopeRecording() && !data_.meterLogger().active() && !data_.meterSession().active() &&
         !imageReader_.busy() && panel_ != Panel::Images && !capturesBrowsing() && !sessionsBrowsing() && !awgFiles_ &&
-        !upload_.open()); // An SCPI firmware upload owns its .TMP and the name it replaces in /openosc/UPDATE.
+        !upload_.open(), this,
+        [](void *owner, const char *staged) {
+            using Status = companion::files::Status;
+            auto &app = *static_cast<ApplicationController *>(owner);
+            if (app.panel_ != Panel::None || app.state_.settingsOpen) return Status::Busy;
+            if (staged) {
+                switch (app.themes_.install(staged)) {
+                case ThemeStore::Install::Busy: return Status::Busy;
+                case ThemeStore::Install::Invalid: return Status::Invalid;
+                case ThemeStore::Install::Io: return Status::Io;
+                case ThemeStore::Install::Ok: break;
+                }
+            } else app.themes_.defaults();
+            app.saves_.dropTheme();
+            app.prefs_.useBuiltinTheme = !staged;
+            app.changed(Board::milliseconds());
+            app.buildView();
+            app.view_.measurement(app.state_);
+            app.dataRefresh_ = true;
+            return Status::Ok;
+        },
+        [](void *owner, uint8_t *value, bool write) {
+            using Status = companion::files::Status;
+            auto &app = *static_cast<ApplicationController *>(owner);
+            if (!app.uiReady_ || app.shutdown_ != Shutdown::None || app.recoveryPending_) return Status::Busy;
+            if (write) {
+                if (app.state_.settingsOpen) return Status::Busy;
+                if (app.prefs_.brightness != *value) {
+                    app.prefs_.brightness = *value;
+                    app.applyBrightness();
+                    app.changed(Board::milliseconds());
+                }
+            }
+            *value = app.prefs_.brightness;
+            return Status::Ok;
+        }); // An SCPI firmware upload owns its .TMP and the name it replaces in /openosc/UPDATE.
     if (shutdown_ != Shutdown::None || recoveryPending_) link.stop(true);
-    now = Board::milliseconds(); // Storage work can precede the first wire poll of a reserved window.
     auto &menu = rows();
+    link.enableClockSync(prefs_.clockZone != Preferences::CompanionZone);
+    link.enableWeather(prefs_.idle.clockSaverSeconds != 0);
     const auto previous = link.time(menu.now);
     link.poll(now, link.engaged() && data_.companionWindow(link.state() == companion::Link::State::Stopping,
                                                          link.captureWaitStarved(now)), *usb_, engine);
-    const auto utc = link.time(now);
-    const bool nextSecond = utc ? utc != previous :
-        link.state() == companion::Link::State::On && now / 1000 != menu.now / 1000;
+    if (companion::Frame weather; link.takeWeather(weather)) {
+        const auto local = companion::get32(weather.data + 1);
+        const auto temperature = companion::get32(weather.data + 7);
+        const auto condition = weatherCondition(weather.data[5], weather.data[6] == 1);
+        const bool extended = weather.size > companion::WeatherCityReplyHeader;
+        const auto cityTime = extended ? companion::get32(weather.data + companion::WeatherReplyBytes) : local;
+        char city[companion::WeatherCityNameBytes + 1] = "Wroclaw";
+        if (extended) {
+            const auto length = weather.size - companion::WeatherCityReplyHeader;
+            std::memcpy(city, weather.data + companion::WeatherCityReplyHeader, length);
+            city[length] = 0;
+        }
+        const auto at = data_.nowUs();
+        if (local && local <= 86400 && (!manualClock_ || prefs_.clockZone == Preferences::CompanionZone)) {
+            clockStartSeconds_ = local - 1;
+            clockSetAtUs_ = at;
+        }
+        if (local && local <= 86400 && cityTime && cityTime <= 86400 &&
+            temperature <= 1700 && condition != WeatherCondition::Unavailable) {
+            clockWeather_ = {condition, int16_t(int(temperature) - 1000), companion::get32(weather.data + 11) / 60};
+            std::memcpy(clockWeather_.city, city, sizeof city);
+            clockWeather_.cityOffsetMinutes = (int(cityTime - 1) / 60 - int(local - 1) / 60 + 1440) % 1440;
+            weatherUpdatedAtUs_ = at;
+        } else if (extended && std::strcmp(clockWeather_.city, city)) {
+            clockWeather_ = {};
+        }
+    }
+    const bool nextSecond = link.time(now) != previous;
     menu.now = now;
     if (panel_ != Panel::Companion && menu.length) menu.clearPassword();
     if (panel_ == Panel::Companion && (menu.rendered != link.revision() ||

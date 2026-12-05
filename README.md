@@ -1,474 +1,157 @@
-# OpenOSC
+# OpenOSC 706S MOD · ESP32-S3 N16R8
 
-[![Total release downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbve%2FOpenOSC%2Fdownload-badges%2Fdownloads.json&query=%24.total&label=downloads&color=brightgreen&style=plastic)](https://github.com/bve/OpenOSC/releases)
-[![ZT703S firmware downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbve%2FOpenOSC%2Fdownload-badges%2Fdownloads.json&query=%24.ZT703S&label=ZT703S%20downloads&color=brightgreen&style=plastic)](https://github.com/bve/OpenOSC/releases)
-[![ZT706S firmware downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbve%2FOpenOSC%2Fdownload-badges%2Fdownloads.json&query=%24.ZT706S&label=ZT706S%20downloads&color=brightgreen&style=plastic)](https://github.com/bve/OpenOSC/releases)
-[![Localized firmware ZIP downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbve%2FOpenOSC%2Fdownload-badges%2Fdownloads.json&query=%24.localized&label=localized%20downloads&color=brightgreen&style=plastic)](https://github.com/bve/OpenOSC/releases)
-[![ESP32-C3 firmware downloads](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbve%2FOpenOSC%2Fdownload-badges%2Fdownloads.json&query=%24.ESP32C3&label=ESP32-C3%20downloads&color=brightgreen&style=plastic)](https://github.com/bve/OpenOSC/releases)
-[![Latest release](https://img.shields.io/github/v/release/bve/OpenOSC?style=plastic)](https://github.com/bve/OpenOSC/releases/latest)
-[![GitHub stars](https://img.shields.io/github/stars/bve/OpenOSC?style=plastic)](https://github.com/bve/OpenOSC/stargazers)
-[![Trending on Trendoday](https://trendoday.com/badge/github/repo/bve/openosc.svg?theme=dark)](https://trendoday.com/github/repo/bve/openosc)
-<a href="https://upstar.dev/r/bve/OpenOSC"><picture><source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/bve/OpenOSC/rank-card-dark.svg"><img alt="Upstar" src="https://upstar.dev/badge/bve/OpenOSC/rank-card.svg" width="250" height="55"></picture></a>
-<a href="https://upstar.dev/t/embedded/week/2026-11-23"><picture><source media="(prefers-color-scheme: dark)" srcset="https://upstar.dev/badge/bve/OpenOSC/award/embedded-dark.svg"><img alt="Upstar: #3 Riser Of The Week in Embedded, November 23–29, 2026" src="https://upstar.dev/badge/bve/OpenOSC/award/embedded.svg" width="250" height="55"></picture></a>
+Nieoficjalny fork [OpenOSC](https://github.com/bve/OpenOSC) (baza: wersja **0.23.0**, GPL-3.0) przeznaczony dla miernika **ZoYI ZT706S** z rozbudowanym modułem bezprzewodowym na **ESP32-S3 (N16R8: 16 MB flash + 8 MB PSRAM)**. Zachowuje cały oryginalny kod STM32, protokoły i licencję; dodaje port companiona na S3, polskojęzyczne strony WWW, integrację z panelem Fyfar oraz zestaw poprawek bezpieczeństwa i jakości.
 
-Open-source firmware for the **ZT703S** and **ZT706S** handheld oscilloscope multimeters.
+Opis rodzimego firmware (oscyloskop, multimetr, generator, Bode, dekodery, SCPI) znajduje się w [wiki upstream](https://github.com/bve/OpenOSC/wiki) i w [README upstream](https://github.com/bve/OpenOSC#readme) — tutaj opisuję **wszystko, co dotyczy tej wersji**.
 
-OpenOSC replaces the stock application with its own oscilloscope, multimeter and signal generator
-firmware. It also adds a small Recovery bootloader that updates the firmware from a USB drive.
+---
 
-**Documentation:** the [wiki](https://github.com/bve/OpenOSC/wiki) has a user guide for every
-instrument, the SCPI reference, troubleshooting and pages for contributors.
+## 1. Co to jest
 
-> **Status:** work in progress. ZT703S is the main development and test device.
-> **ZT706S:** I don't have one. Users run it, but many features are untested on that model.
-> **Clones of the ZT703S and ZT706S** should work too: install the files for the model they are based on.
-> If something does not work on a clone, please [open an issue](https://github.com/bve/OpenOSC/issues/new/choose).
+Zestaw trzech współpracujących elementów:
 
-> [!WARNING]
-> **OpenOSC is in active development.** Use the stock firmware if you need its established operation.
->
-> **I take no responsibility for bricked or damaged devices.** You install this firmware entirely
-> at your own risk.
+| Element | Sprzęt | Rola |
+|---|---|---|
+| **Firmware miernika** (STM32H7) | ZoYI ZT706S | oscyloskop 2×100 MHz, multimetr, generator, Bode, dekodery, FFT + dodatki tej wersji (wygaszacz zegar/pogoda, motywy, V.F.C., wskaźnik ładowania) |
+| **Recovery** (STM32H7) | ZoYI ZT706S | second-stage bootloader: aktualizacje z pendrive'a, instalator `.OSC`, kopie bloku fabrycznego |
+| **Companion** (ESP32-S3) | moduł N16R8 w kieszeni miernika | Wi-Fi/BLE SCPI, serwer WWW (ustawienia, panele, motywy, diagnostyka), ser CMSIS-DAP (bezprzewodowy SWD), aktualizacje OTA |
 
-> [!NOTE]
-> **You can always go back to the stock firmware.** OpenOSC never modifies the factory bootloader,
-> your calibration or the factory settings. The factory bootloader still accepts official updates,
-> so installing the official firmware replaces OpenOSC completely.
-> See [Going back to the stock firmware](#going-back-to-the-stock-firmware).
+Companion rozmawia z miernikiem **UART-em po pinach SWD** (ramki COBS + CRC-16, autouzgadnianie prędkości do 4 Mbaud) i udostępnia sieć: TCP 5025 (SCPI), WebSocket 5026 (SCPI), HTTP 80 (panele), TCP 4441 (OpenOCD/CMSIS-DAP, tylko podczas aktywnej sesji SWD).
 
-## Screenshots
+## 2. Zdjęcia — jak to wygląda
 
-Captured on a ZT703S running OpenOSC. The Bode screens replay a recorded twin-T sweep in the current interface.
+### Strony WWW modułu (serwowane z ESP32-S3)
 
-<table>
-  <tr>
-    <td><img src=".github/images/scope.png" width="320" alt="Oscilloscope: CH1 and CH2 square waves at about 20 kHz and 40 kHz, with frequency and peak-to-peak readouts and the record memory label"></td>
-    <td><img src=".github/images/multimeter-charge.png" width="320" alt="Multimeter: DC milliamps, signed charge in mAh beside the range, and MIN/MAX/AVG statistics"></td>
-  </tr>
-  <tr>
-    <td align="center">Oscilloscope, two channels</td>
-    <td align="center">Multimeter with charge counter</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/bode.png" width="320" alt="Bode analyzer: recorded twin-T sweep with f1 and f2 cutoffs and the f0 notch marker"></td>
-    <td><img src=".github/images/multimeter-range.png" width="320" alt="Multimeter: DC voltage on the 2.5 V range with bar graph notches aligned to the 0.5 V scale"></td>
-  </tr>
-  <tr>
-    <td align="center">Bode plot (recorded sweep replay)</td>
-    <td align="center">Multimeter bar graph on the 2.5 V range</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/scope-record-memory.png" width="320" alt="Oscilloscope: 512K record memory at 140 MS/s, with a less-than marker for capture headroom"></td>
-    <td><img src=".github/images/multimeter-capacitance.png" width="320" alt="Multimeter analog capacitance view: 9.999 nF range with a nominal 10 nF dial"></td>
-  </tr>
-  <tr>
-    <td align="center">512K record memory at 140 MS/s</td>
-    <td align="center">Multimeter analog capacitance scale</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/scope-readouts.png" width="320" alt="Oscilloscope: two readouts per channel, time cursors and the STOP status word"></td>
-    <td><img src=".github/images/multimeter-large.png" width="320" alt="Multimeter: large 80 px reading under the analog dial"></td>
-  </tr>
-  <tr>
-    <td align="center">Two readouts per channel, time cursors</td>
-    <td align="center">Multimeter, large reading</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/interleave-703.png" width="320" alt="Performance settings: Interleave CH1 on, 200 MS/s"></td>
-    <td><img src=".github/images/interleave-offset.png" width="320" alt="Scope calibration: interleave offset of +9.8 codes saved for 200 MHz"></td>
-  </tr>
-  <tr>
-    <td align="center">CH1 interleave on the ZT703S (experimental)</td>
-    <td align="center">Interleave offset calibration</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/bode-notch-table.png" width="320" alt="Bode table: the notch row is marked f0 and low CH2, with phase shown as dashes"></td>
-    <td><img src=".github/images/multimeter-type-k.png" width="320" alt="Multimeter: thermocouple reading 22.5 °C"></td>
-  </tr>
-  <tr>
-    <td align="center">Bode table (recorded sweep replay)</td>
-    <td align="center">Thermocouple temperature</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/decoder-split.png" width="320" alt="Protocol decoder, split view: SPI waveform above, decoded table below"></td>
-    <td><img src=".github/images/decoder-can.png" width="320" alt="Protocol decoder: CAN frames table with IDs, data and status"></td>
-  </tr>
-  <tr>
-    <td align="center">Protocol decoder: split view (SPI)</td>
-    <td align="center">Protocol decoder: CAN table</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/decoder-i2c.png" width="320" alt="Protocol decoder: I2C transactions table with addresses and data"></td>
-    <td><img src=".github/images/decoder-canfd-detail.png" width="320" alt="Protocol decoder: detail of a CAN FD frame with its 64-byte payload"></td>
-  </tr>
-  <tr>
-    <td align="center">Protocol decoder: I²C table</td>
-    <td align="center">CAN FD frame detail</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/decoder-uart.png" width="320" alt="Protocol decoder: UART frames table"></td>
-    <td><img src=".github/images/decoder-uart-autobaud.png" width="320" alt="Decoder settings: UART baud rate detected automatically"></td>
-  </tr>
-  <tr>
-    <td align="center">Protocol decoder: UART table</td>
-    <td align="center">UART baud rate detection</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/decoder-dmx512-detail.png" width="320" alt="DMX512 packet detail with the start code, numbered slots, BREAK and mark-after-break timing"></td>
-    <td><img src=".github/images/menu-high-contrast.png" width="320" alt="Display settings with white menu text on black and a cyan selection outline"></td>
-  </tr>
-  <tr>
-    <td align="center">DMX512 packet detail</td>
-    <td align="center">High-contrast menus</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/multimeter-analog.png" width="320" alt="Multimeter analog view: 1 kV DC range with dial markings from 0 to 1000 V"></td>
-    <td><img src=".github/images/generator.png" width="320" alt="Signal generator: sine at 1 kHz with frequency, waveform preview and soft-keys at the bottom"></td>
-  </tr>
-  <tr>
-    <td align="center">Multimeter analog view, 1 kV DC range</td>
-    <td align="center">Signal generator</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/multimeter-hold-modes.png" width="320" alt="Multimeter HOLD settings: Manual, Delayed, Stable and Auto modes"></td>
-    <td><img src=".github/images/multimeter-auto-hold.png" width="320" alt="Multimeter in Auto HOLD: a stable reading held automatically"></td>
-  </tr>
-  <tr>
-    <td align="center">Multimeter HOLD modes</td>
-    <td align="center">Auto HOLD</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/scheme-daylight.png" width="320" alt="Oscilloscope with the Daylight color scheme"></td>
-    <td><img src=".github/images/scheme-amber.png" width="320" alt="Oscilloscope with the Amber color scheme"></td>
-  </tr>
-  <tr>
-    <td align="center">Daylight color scheme</td>
-    <td align="center">Amber color scheme</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/settings-uptime.png" width="320" alt="Settings menu showing elapsed time since startup in the header"></td>
-    <td><img src=".github/images/generator-layout.png" width="320" alt="Generator layout editor: choosing the position of the frequency, preview and buttons blocks"></td>
-  </tr>
-  <tr>
-    <td align="center">Settings with uptime</td>
-    <td align="center">Generator layout</td>
-  </tr>
-  <tr>
-    <td><img src=".github/images/fft.png" width="320" alt="FFT, Blackman window, 2048 points, with frequency cursors"></td>
-    <td><img src=".github/images/xy.png" width="320" alt="XY mode: two square waves in quadrature"></td>
-  </tr>
-  <tr>
-    <td align="center">FFT with cursors</td>
-    <td align="center">XY mode</td>
-  </tr>
-</table>
+| Portal ustawień | Usługi (w tym hasło portalu) |
+|---|---|
+| ![Ustawienia](.github/images-web/esp32-settings.jpg) | ![Usługi](.github/images-web/esp32-services.jpg) |
 
-## Features
+| Panel multimetru (Fyfar, PL) | Galeria motywów ekranu |
+|---|---|
+| ![Panel](.github/images-web/fyfar-panel.jpg) | ![Motywy](.github/images-web/themes-gallery.jpg) |
 
-**Oscilloscope**
+| Diagnostyka płyt — sidebar | Mapa ATX 24-pin (pozycje na wtyczce) |
+|---|---|
+| ![Motherboard](.github/images-web/motherboard-sidebar.jpg) | ![ATX](.github/images-web/atx-map.jpg) |
 
-- Two channels, up to 512K points, selectable performance profiles and CH1 interleave up to 280 MS/s (experimental on ZT703S)
-- Auto Setup, Roll, zoom and pan, channel calibration, and edge, pulse-width, runt, rise/fall and video triggering
-- Measurements, cursors, a hardware frequency counter, XY, MATH, FFT, reference traces, persistence and waveform density
-- UART, RS-232, RS-485, DMX512, I²C, SPI, LIN, CAN, ISO CAN FD, 1-Wire, Modbus RTU, WS2812, IR (NEC) and MDIO decoding with CSV export
-- Bode analysis with gain, phase and stability margins
-- Compressed CSV and RAW waveform export and on-device file management
+| Test zasilacza poza płytą | Battery SoC | Hasło dostępu |
+|---|---|---|
+| ![PSU](.github/images-web/psu-test.jpg) | ![SOC](.github/images-web/battery-soc.jpg) | ![Auth](.github/images-web/esp32-portal-access.jpg) |
 
-**Multimeter**
+### Ekran miernika (zrzesty interfejsu OpenOSC — jak upstream)
 
-- AC/DC voltage and current, resistance, continuity, diode, capacitance and thermocouple temperature
-- Auto and manual ranging, REL, four HOLD modes, statistics, trend chart, bar graph and analog dial
-- High-voltage warning: a sign and a reading color from adjustable DC and AC thresholds
-- On-device CSV session logging and ampere-hour counting
+Oscyloskop z dwoma kanałami i pamięcią przebiegów oraz multimetr z analizą Bodego działają na tej wersji identycznie jak upstream:
 
-**Signal generator**
+![Oscyloskop](.github/images/scope.png) ![Multimetr](.github/images/multimeter-charge.png)
 
-- Six built-in waveforms, adjustable square-wave duty cycle and [arbitrary waveform playback](docs/AWG.md)
-- Background output in Scope and DMM with configurable startup behavior
+## 3. Nowe w tej wersji — firmware miernika (STM32)
 
-**USB and remote control**
+* **Wygaszacz z zegarem i pogodą** — *Settings → Device → Power → Clock saver* (30/60/120 s). Czas w strefie **CET-CEST** (Polska, z poprawną zmianą czasu), czcionka/rozmiar/kolor konfigurowane. Pogodę pobiera moduł ESP32 (Open-Meteo, HTTPS) i przekazuje ramką towarzyszącą — działa też bez otwartej przeglądarki. Pierwsze naciśnięcie klawisza wybudza ekran pomiarowy.
+* **Motywy ekranu ZOYI** — odczytywanym plikiem `/openosc/UI/theme.json` steruje się z galerii na module; na mierniku pozostaje motyw wbudowany jako awaryjny.
+* **W.F.C. dla DC** — `SYST:DMM:VFC?` / `DMM:CONF:VOLT:VFC`, funkcja rozpoznawana jako 14 w `SYST:DMM:RES?`.
+* **Wskaźnik ładowania ZT706S** — w trybie Volts/Percent obok `CHG` pokazywany jest realny pomiar napięcia baterii.
+* Zmiany w UI widoczne na żywo przez **Live LCD** (podgląd bufora LCD miernika w przeglądarce, próbkowanie 100 ms).
 
-- USBTMC and USB CDC with SCPI, live remote control and firmware updates in the 200/100 performance profile
-- Selectable USB controller modes with automatic activation
-- Rigol DS and OWON XDM1041 command profiles and [desktop SCPI extensions](docs/SCPI_DESKTOP.md)
-- Web and desktop clients from contributors. [OpenOSC Panel](https://github.com/Fyfar/openosc-panel) · [zoyi_gui](https://github.com/fletto2/zoyi_gui)
-- Wi-Fi and Bluetooth LE SCPI with the optional [ESP32-C3 companion for ZT703S](src/esp32c3/README.md)
+## 4. Nowe w tej wersji — companion ESP32-S3 (port i funkcje)
 
-**Interface and files**
+**Port C3 → S3:**
+* środowiska PlatformIO `esp32s3-n16r8`, `esp32s3-n16r8-panel`, `esp32s3-recovery` (C3 pozostaje domyślne);
+* flash 16 MiB (DIO, 80 MHz), CPU 240 MHz, **PSRAM Octal 8 MiB** (recovery bez PSRAM);
+* SWDIO przeniesione GPIO3 → **GPIO17** (GPIO3 to pin strapping S3); SWCLK GPIO4, RECOVERY GPIO5, NRST GPIO6;
+* wybudzanie deep sleep przez **RTC EXT1** na GPIO4 (po wznowieniu przywrócenie trybu cyfrowego);
+* weryfikacja **chip ID** przy OTA (C3=5 / S3=9) — także w skrypcie pakującym (app, recovery, bootloader, zgodność tablic partycji);
+* log rozmiaru i wolnej PSRAM przy starcie;
+* partycje (`partitions_s3.csv`): nvs 20 KiB, otadata 8 KiB, factory (Recovery web) 2 MiB @0x10000, companion 4 MiB @0x210000, **0x610000–0xFFFFFF bez partycji** (zarezerwowane, np. na przyszły rejestrator DMM);
+* build release **`-Os`** (poprzednio dziedziczone `-Og` z domyślnej konfiguracji IDF).
 
-- English, German, Simplified Chinese, Russian, Spanish, Ukrainian and French, with customizable layouts, color schemes and high-contrast menus
-- PNG screenshots with a built-in viewer and editable JSON settings
-- Device uptime, wake on measurement, hold-to-power-off and watchdog restart
+**Funkcje sieciowe i bezpieczeństwa (nowe w tym fork):**
+* **Hasło portalu (HTTP Basic)** — *Services → Portal access*. Po ustawieniu bramkuje **wszystkie strony** i **Recovery web**. Puste = otwarte jak dawniej. Odzyskiwanie: GPIO7 zmasowane do masy podczas resetu kasuje NVS (ustawienia, w tym hasło) i wymusza Recovery.
+* **Blokada degradacji OTA** — nowszy porównywany jest `esp_app_desc.version` z zainstalowanym; starszy obraz odrzucany, aż do zaznaczenia „Allow an older version” (`?force=1`). Dotyczy probe i właściwego uploadu w Recovery.
+* poprawki błędów: błędy odczytu HTTP zwracają **400** zamiast urwanego połączenia; `join()` zapisuje Wi-Fi do NVS **przed** konfiguracją radia; wszystkie kopiowania buforów sklejone do realnych rozmiarów pól IDF; `Weather::load()` pod spinlockiem; wzmocnione granice ramki statusu.
+* CSRF: POST wymaga zgodnego `Origin`; usługi natywne (TCP/WS) bez zmian — patrz §8.
 
-**Recovery bootloader**
+**Strony WWW (S3; opisane szczegółowo w §5):** portal ustawień (Wi-Fi, Pogoda, Usługi, Pliki, Aktualizacja, Motywy, Live LCD, Battery SoC, Motherboard, OpenOSC Panel).
 
-- USB mass storage, firmware installation and package verification
-- FAT check, repair and format, calibration viewer and factory-block backup
-- Automatic startup when the main firmware is missing or invalid
+**Panel multimetru = OpenOSC Panel (Fyfar).** Wariant `--panel` osadza gotowy, **spolszczony** bundle 0.31.0 pod `/panel/` (MIT, rewizja `272fb58`, łata `scripts/fyfar-panel-pl.patch`, przetłumaczony widok główny i multimetr). Stary adres `/dmm` (wbudowany panel tej wersji) przekierowuje 302 do `/panel/`; build bez flagi `--panel` zachowuje wbudowany `/dmm`. Panel łączy się przez WebSocket 5026 te same usługi SCPI — wymaga włączonego *Wi-Fi SCPI* i trybu DMM na mierniku; jedno połączenie bezprzewodowe naraz.
 
-On a 16 MiB SPI NOR, **FORMAT EXTERNAL DISK** in Recovery creates a 14 MiB FAT volume compatible
-with the factory bootloader. OpenOSC uses a rotating journal outside that volume to recover an
-interrupted 4 KiB rewrite before mounting the disk. Update both OpenOSC Recovery and firmware before
-formatting. Installing an update preserves the existing volume. Formatting erases files and user
-calibration, so export the data you want to keep first. To reformat a protected volume, use Recovery.
-The factory bootloader writes directly to FAT. Safe eject still flushes the computer's writes and
-lets it finish file operations that span several blocks.
-When the factory boot recreates its directories before a root-directory replay, OpenOSC keeps
-the first copy and gives the extra copies `OSCRxxxx.DIR` names while preserving their data.
+## 5. Strony modułu — co i jak działa
 
-## How it works
+* **Ustawienia (80)** — tryby Wi-Fi (Station/Access point/Off, sieć `OpenOSC-XXXXXX`, hasło AP zmienialne), SNTP, moc TX, usługi (SCPI TCP/WS, BLE, uśpienie po bezczynności), zegar, limity.
+* **Pogoda** — miasto (geokodowanie Open-Meteo) i interwał (1–60 min); wynik trafia do wygaszacza miernika ramką `Command::Weather`.
+* **Pliki** — menedżer flasha miernika przez tunelowane żądania UART (list/pobierz/wgraj/zmień nazwę/katalogi/usuń).
+* **Aktualizacja ESP32** — dwuetapowa: probe 288 B → restart do Recovery (trzymanie tej samej sieci/adresu za pomocą klucz `web_ota_v1`) → upload całego `.bin` → weryfikacja `esp_ota_end` + projekt + chip ID + wersja (blokada downgrade) → restart do aplikacji. Osobno „Update Recovery”.
+* **Motywy** — galeria 34 motywów (podglądy JPEG w rodata) + import/eksport ZIP (motywy własne, `theme.json` ≤ 10 KiB, walidacja po stronie miernika).
+* **Live LCD** — klatki LCD miernika (BMP przez WS SCPI) do podglądu na żywo i do weryfikacji zmian UI bez patrzenia na urządzenie.
+* **Battery SoC** — szacunek naładowania z napięcia spoczynkowego (profil baterii, tryb demo, „Połącz z ZOYI”).
+* **PC-Laptop Motherboard** — układ z panelem bocznym (6 widoków, router `#hash`, responsywny):
+  * *Biblioteka elementów* — 18 typów elementów: tryb miernika, kolejność kroków, schemat sond, interpretacja; **pomiar prowadzony** z odczytem na żywo, progami PASS/FAIL i zapisem kroków;
+  * *Mapa ATX 24-pin* — **fizyczny rysunek złącza** (rzęd 13–24 u góry z zatrzaskiem, 1–12 na dole), kolory kropki = kolory przewodów ATX; klik pinu mówi **gdzie leży na wtyczce** („rząd dolny, kolumna 3 od lewej”), filtry linii podświetlają np. wszystkie COM; tabela z nominalami i tolerancjami ATX; transfer pinu do karty pomiarów;
+  * *Test zasilacza* — procedura poza płytą (+5 VSB przed mostkiem, PS_ON→COM przez rezystor, PW_OK);
+  * *Linie i punkty testowe*, *Karty katalogowe* (wyszukiwarka datasheetów), *Karta pomiarów* (dziennik localStorage + CSV + licznik).
 
-The device's own factory bootloader occupies the first 128 KiB of internal Flash. OpenOSC never
-modifies it. OpenOSC is installed on top of it in two parts:
+## 6. Instalacja / aktualizacja
 
-| Part | Address | Purpose |
-| --- | --- | --- |
-| Factory bootloader | `0x08000000` | Untouched, together with the calibration and factory settings stored in the same block. Accepts the stock `.ZTK` update containers. |
-| OpenOSC Recovery | `0x08020000` | Second-stage bootloader (128 KiB). Exposes a USB drive and installs the main firmware. |
-| OpenOSC firmware | `0x08040400` | The main application. |
+### 6.1 Miernik (ZT706S)
 
-## Installation
+1. **Recovery** (raz): wyłącz miernik, przytrzymaj **F1** i włącz (ekran `USB: Disk Driver`), podłącz USB, skopiuj `firmware/ZT706S/OpenOSC-Recovery-ZT706S-v0.23.0.ZTK` do folderu `firmware`. Bootloader sam instaluje i restartuje do Recovery.
+2. **Firmware** (za każdym razem): Recovery uruchomione przytrzymaniem **F2** przy starcie → USB pokaże napęd → skopiuj wybrany `.OSC` (obecnie rekomendowany: **`OpenOSC-Firmware-ZT706S-v0.23.0-DUAL-REFERENCE.OSC`**) do `/openosc/UPDATE/` → wysuń napęd → w Recovery: **UPDATE FIRMWARE** → wskaż plik → **F3** potwierdź → start aplikacji.
+   Uwaga: `.OSC` wymaga Recovery tej samej generacji (format pakietu 2); starsze Recovery odrzuci plik komunikatem, nic nie ruszając.
+3. Powrót do firmware fabrycznego: oficjalny `.ZTK` producenta przez tryb F1 — kasuje OpenOSC, zostawia kalibrację.
 
-Installation takes two steps. First, the Recovery bootloader is installed through the device's
-standard firmware update mechanism. Then Recovery installs the OpenOSC firmware.
-The same steps, with more detail, are in the wiki: [Installation](https://github.com/bve/OpenOSC/wiki/Installation)
-and [Updating](https://github.com/bve/OpenOSC/wiki/Updating).
+### 6.2 Moduł ESP32-S3
 
-### Step 1: install the Recovery bootloader (standard update)
+* **Pierwszy flash:** osobna płytka zasilana z USB (bez miernika!):
+  `esptool --chip esp32s3 -b 460800 write_flash 0x0 firmware/ESP32-S3/OpenOSC-Companion-ESP32-S3-N16R8-PANEL-USB.bin`
+* **Dalej: OTA** z portalu (`/` → Aktualizacja ESP32) — `…-PANEL.bin` (aplikacja) i `…-PANEL-Recovery.bin` ( Recovery). Ważne: nazwy z `-PANEL` oznaczają wariant z panelem Fyfar; obrazy bez przyrostka to wariant podstawowy.
+* **Testy integracyjne:** po wlutowaniu modułu w miernik nie podłączaj USB do obu urządzeń naraz — użyj izolowanego źródła (np. baterie AA).
 
-Recovery is packed as a regular factory update container (`.ZTK`):
+## 7. Katalog plików w `firmware/`
 
-- ZT703S: `OpenOSC-Recovery-ZT703S-vX.Y.Z.ZTK`
-- ZT706S: `OpenOSC-Recovery-ZT706S-vX.Y.Z.ZTK`
+`SHA256SUMS.txt` zawiera sumy wszystkich plików. **Bieżące** (rekomendowane): `ZT706S/OpenOSC-Firmware-ZT706S-v0.23.0-DUAL-REFERENCE.OSC`, `ZT706S/OpenOSC-Recovery-ZT706S-v0.23.0.ZTK`, `ESP32-S3/*-PANEL*.bin`, `ESP32-S3/OpenOSC-Companion-ESP32-S3-N16R8.bin|…-USB.bin|…-Recovery.bin` (wariant podstawowy), `panel-bundle/openosc-panel-0.31.0-PL.html.gz` (gotowy bundle dla `--existing-panel`).
+Katalogi `ZT706S/warianty-historyczne/` i `ESP32-S3/history/` przechowują kolejne etapy prac (WEATHER, THEMES, CHG, VFC, KELVIN, NIXIE, MATRIX, POLSKI, WIFI-COLD-START, LCD-BRIGHTNESS, LIVE-LCD, BACKLIGHT-TIMEOUT, CET-CEST, HIGH-VOLTAGE, BATTERY-*, MOTHERBOARD*, PL/PL-VFC/WEATHER, PSRAM-Diagnostic itd.) — każdy to pełny, działający obraz; opisy poszczególnych funkcji w §3–5.
 
-Earlier releases and local PlatformIO builds use the same names without the version suffix.
-The bootloader reads the target model from the file header. On most units the file name can be
-changed, as long as it keeps the upper-case `.ZTK` extension.
+## 8. Sieć: co jest otwarte, co nie
 
-> [!IMPORTANT]
-> **If Recovery does not install** (the file disappears from the drive, but the stock application
-> still starts), rename the file to `ZOYI-703S-FW-V143.ZTK` and copy it again. Some ZT703S units
-> (Boot v1.0.15) install only files with this kind of name
-> ([#16](https://github.com/bve/OpenOSC/issues/16)). Units with later boot versions install it too,
-> so you can also use this name from the start if you do not know your unit's boot version.
->
-> If a large `.ZTK` does not fit on the drive ("not enough free space"), free up the device's storage
-> or format it from the stock application: **Scope → MENU → Apps → Image Viewer → F1 → Format (F3)**.
+| Usługa | Port | Uwierzytelnianie | Uwagi |
+|---|---|---|---|
+| Strony WWW + Recovery | 80 | **opcjonalne hasło portalu** | domyślnie puste; Basic auth, cache w przeglądarce |
+| SCPI TCP | 5025 | brak (protokół) | wyłączany w Usługach |
+| SCPI WebSocket | 5026 | brak (przeglądarki nie wysyłają auth na WS) | sprawdzane pochodzenie; panel tego wymaga |
+| SWD TCP (CMSIS-DAP) | 4441 | deweloperka RDP0 + ręczny start | nasłuch **tylko w czasie sesji**; ktokolwiek w zasięgu może wtedy flashować STM32 — nie zostawiaj sesji otwartej |
+| BLE SCPI | — | LE Secure Connections + 6-cyfrowy passkey | losowany co start |
 
-Install it the same way as an official firmware update:
+Obrazy ESP nie są podpisane kryptograficznie (Secure Boot wyłączony); blokada downgrade + chip ID + projekt + checksum IDF to aktualny poziom ochrony. Traktuj sieć, w której pracuje moduł, jako zaufaną albo ustaw hasło portalu i wyłącz 5025/5026.
 
-1. Put the device into the factory USB update mode: switch it off, hold **F1** and switch it on.
-   Release **F1** when the screen shows **USB: Disk Driver**. These keys were checked on the ZT703S.
-2. Connect the device to a computer. A USB drive appears (on the ZT703S it is named `FLASH`).
-3. Copy the `.ZTK` file for your model into the `firmware` folder on that drive.
-4. Wait until the bootloader finishes. It installs the file and deletes it from the drive.
-5. The device restarts into OpenOSC Recovery; restart it manually if it does not.
-   The stock application has been replaced, so Recovery opens its menu.
+## 9. Budowanie
 
-### Optional: back up the factory block
+Wymagane: Windows/Linux, Python 3, PlatformIO Core (`py -m pip install platformio`). **Ścieżka projektu musi być ASCII i bez spacji** (CMake/Ninja/esptool gubią znaki specjalne na Windows).
 
-**This step is optional.** You can skip it and go straight to step 2.
-
-OpenOSC never writes to the factory block. The only Flash write code in OpenOSC accepts addresses
-from `0x08040000` upward, the firmware area, so neither Recovery nor the firmware can erase or
-change the factory block, even by mistake. Installing, updating and running OpenOSC leave it
-exactly as it was.
-
-The backup is a precaution for rare events outside OpenOSC, such as a hardware fault. If you want
-one:
-
-1. In Recovery, select **BACKUP FACTORY BOOT** and confirm it with **F3**.
-2. Recovery copies the whole factory block (`0x08000000`–`0x0801FFFF`, 128 KiB) to the USB drive
-   and verifies the copy:
-   - `/openosc/BACKUP/FACTORY_BOOT_08000000.bin`: the backup itself;
-   - `/openosc/BACKUP/FACTORY_BOOT_08000000.txt`: its address, size and CRC32.
-3. Press **MENU** to return to the Recovery menu. The USB drive appears on the computer again
-   in the menu.
-4. Copy both files from the `openosc/BACKUP/` folder on the drive to your computer and keep them
-   somewhere safe.
-
-The block contains the factory bootloader and **this unit's own calibration and settings**.
-Keep a separate backup for each device and never write one device's backup to another.
-Writing a backup back requires an SWD programmer.
-
-### Step 2: install the OpenOSC firmware (through Recovery)
-
-1. Start Recovery. It opens automatically when no valid firmware is installed.
-   Later, you can open it by holding **F2** while the device starts.
-2. Connect the device to a computer. Recovery shows the device's storage as a USB drive.
-3. Copy the firmware `.OSC` file for your model into `/openosc/UPDATE/`, created by Recovery.
-   If Recovery reports an update folder error, select **CHECK / REPAIR FAT** before copying the file.
-   If the release includes `OpenOSC-Localized-Firmware-vX.Y.Z.zip`, the standalone `.OSC` is
-   English-only. For another language, extract the matching model and language `.OSC` from the ZIP
-   first. Each of those builds has English and one other language.
-4. Finish copying and safely eject the drive on the computer.
-5. On the device, select **UPDATE FIRMWARE**, choose the file and confirm it with **F3**.
-6. After Recovery verifies the installation, press **F3** to delete the update file or **F2** to keep it.
-   **MENU** keeps the file by default.
-7. At the separate start prompt, press **MENU** or **F3** to start the application.
-
-Recovery controls: **MENU** = OK, **F4** = back/cancel, arrow keys = navigation.
-In a confirmation, **F3** takes the right-hand choice and **F2** takes the left-hand choice.
-Left/right change the selection, and **MENU** takes the highlighted choice.
-If the computer still has the USB drive mounted, Recovery first asks **DISCONNECT USB DISK?**.
-Confirm it and Recovery detaches the drive itself; the cable can stay connected. The drive
-reconnects when you return to the Recovery menu.
-
-Use `python3 scripts/scpi_flash.py <CDC port> <file.OSC>` with pyserial to update a running OpenOSC
-device over USB. The script checks for compatible firmware and Recovery before transferring the package,
-then verifies the uploaded size and CRC-32. Recovery installs the package, keeps the update file and
-starts the firmware without a key press. The script verifies that the same device returns and reports
-the version in the package. Recovery shows an error on the instrument if installation fails.
-Follow step 1 once to update Recovery if the script requests it.
-
-Recovery checks the board model, CRC and vector table of the image before erasing anything.
-An image for another model is rejected. Later updates of the main firmware use step 2 only.
-
-Localized `.OSC` files also carry the font pack their language selection needs. Recovery
-checks both parts, copies the pack to `/openosc/FONTS/` and verifies it there before erasing the
-firmware. After a successful install, Recovery removes the previous firmware's pack. The copy needs
-about 220 KiB of free space on the drive. If that space is split into many small pieces, Recovery
-stops with **DISK TOO FRAGMENTED FOR FONTS** before erasing. Delete files from the drive and try again.
-If an update stops, start it again. Recovery reuses a verified copy.
-
-> **One-time Recovery update.** An `.OSC` with the localized font pack needs
-> the Recovery of the same release. A Recovery built before package format 2 rejects it with
-> **INVALID OPENOSC IMAGE HEADER**. A Recovery that installs the earlier Chinese-only font pack does
-> not read this pack and rejects it with **FONT PACK IS INVALID**. Both leave the installed firmware
-> as it is. Install the Recovery `.ZTK` of the same release once, as in
-> [step 1](#step-1-install-the-recovery-bootloader-standard-update), then install the firmware
-> `.OSC` in step 2. This Recovery also installs older `.OSC` files, including those with the
-> Chinese-only pack, and raw `.bin` images.
-
-After **FORMAT EXTERNAL DISK** in Recovery (or formatting the drive on a computer), the font pack
-is gone with the other files. If the selected language needs the pack, the firmware starts in English
-and shows a notice. Install the firmware `.OSC` again in Recovery to restore the pack.
-
-### Going back to the stock firmware
-
-You can return to the stock firmware at any time. OpenOSC only replaces the application area. The
-factory bootloader is never modified, and it starts before OpenOSC every time the device is
-switched on.
-
-1. Get the official firmware update (`.ZTK`) for your model from the manufacturer. It is a good idea
-   to download it before you install OpenOSC.
-2. Install it exactly like [step 1](#step-1-install-the-recovery-bootloader-standard-update):
-   put the device into the factory USB update mode (hold **F1** while switching it on) and copy the
-   file into the `firmware` folder.
-3. The factory bootloader replaces OpenOSC Recovery and the OpenOSC firmware with the stock
-   application.
-
-The calibration and the factory settings are stored in the factory block, which OpenOSC never
-writes, so the stock firmware uses them as before. OpenOSC's own files in the `/openosc/` folder
-on the storage drive are not needed by the stock firmware and can be deleted.
-
-The [factory block backup](#optional-back-up-the-factory-block) is not needed for this. It is a
-safety copy for the unlikely case that the block itself is ever damaged.
-
-## Copying screenshots
-
-In OpenOSC, open **Settings → Files & USB → Recovery USB files** and connect the USB cable.
-Copy the images from `openosc/SCREENSHOTS` on the Recovery drive, then safely eject the drive.
-The device records timestamps after **Wireless Module → Sync time**. Otherwise new screenshots
-have no timestamp on the drive. Some systems display January 1, 1980 for an unset FAT timestamp.
-
-## Building
-
-Requirements: [PlatformIO](https://platformio.org/). The ST platform and the ARM toolchain are
-pinned in `platformio.ini` and installed automatically.
-
-```sh
+```powershell
+# wszystko (STM32 + companion C3 + releases z SHA256SUMS)
+py scripts/build_firmware.py
+# sam miernik (build/… i .pio/…)
 pio run
+# sam moduł S3 — wariant podstawowy
+py scripts/build_firmware.py --esp32-only --esp-target esp32s3
+# wariant z panelem Fyfar (używa gotowego bundle, bez Node.js)
+py scripts/build_firmware.py --esp32-only --esp-target esp32s3 --panel --existing-panel
+# wygoda: BUILD_S3_WINDOWS.cmd / BUILD_ESP32S3_PANEL_WINDOWS.cmd
 ```
 
-This builds both STM32 instruments with all languages. Use `python3 scripts/build_firmware.py` to
-stage the release or pre-release assets in `build/releases/vX.Y.Z/assets/` with a `SHA256SUMS` manifest
-next to that directory. The script stages these files.
+* Panel od zera: `git clone https://github.com/Fyfar/openosc-panel private/openosc-panel` → `git -C private/openosc-panel checkout 272fb588db127c2870128fe118432a766cab0525` → `git -C private/openosc-panel apply ../../scripts/fyfar-panel-pl.patch` → `npm ci && npm run build:bundle` (potrzebny Node.js ≥ 20) → build bez `--existing-panel`.
+* Motywy: `py -m pip install Pillow==13.0.0`, wrzuć `NN_name/theme.json + preview.png|jpg` do `tools/themes/OpenOSC-Theme-Pack/`, potem `py tools/themes/generate.py` (sprawdzenie: `--check`).
+* Testy: `py -m unittest discover -s scripts/tests` (42 — pakowanie obrazów, partycje, font pack, i18n), `pio test -e native -e native_zt706s -e native_ui`, `py scripts/test_ui_screens.py` (UI + ASan/UBSan).
+* CI: `build.yml` upstream (odpala się tylko w `bve/OpenOSC`) + **`build-s3.yml`** własny: buduje warianty S3, sprawdza `theme_pack`, testy pakowania, wypuszcza artefakt `OpenOSC-companion-esp32s3`.
 
-- One `.ZTK` Recovery and one English `.OSC` for each model.
-- `OpenOSC-Localized-Firmware-vX.Y.Z.zip` with both models' English + German, English + Chinese,
-  English + Russian, English + Spanish, English + Ukrainian and English + French `.OSC` files.
-- `OpenOSC-ESP32-C3-vX.Y.Z.zip` with the USB installer, the module app update and the module Recovery
-  update. [Wireless Module installation](src/esp32c3/README.md#build-and-install)
+## 10. Status testów i znane ograniczenia
 
-GitHub Actions runs this build on pushes and pull requests. Download the installable packages and
-checksums from the **OpenOSC-firmware** artifact on the workflow run.
+* Potwierdzone: kompilacje wszystkich środowisk S3; OTA panelu na żywym module (probe→Recovery→upload→restart, 31 s); strony WWW z żywego urządzenia (zrzuty powyżej); testy Pythona 42/42; `theme_pack --check`; przekierowanie `/dmm`.
+* Wymaga potwierdzenia na ławie: praca PSRAM w długich sesjach, wybudzanie EXT1 z realnego SWCLK, Wi-Fi/BLE przy zasilaniu z miernika, cały tor pomiarowy panelu Fyfar na żywym ZOYI, wymiana ramek przy 4 Mbaud.
+* Znane: hasło portalu nie obejmuje WS/TCP (patrz tabela §8); aktualizacja OTA wymaga Recovery web w partycji factory; `version` obrazu = wersja pakietu (0.23.0).
 
-STM32 output files:
+## 11. Pochodzenie i licencja
 
-| Device | Recovery (step 1) | Firmware (step 2) |
-| --- | --- | --- |
-| ZT703S | `.pio/build/recovery/OpenOSC-Recovery-ZT703S.ZTK` | `.pio/build/firmware/OpenOSC-Firmware-ZT703S.OSC` |
-| ZT706S | `.pio/build/zt706s_recovery/OpenOSC-Recovery-ZT706S.ZTK` | `.pio/build/zt706s_firmware/OpenOSC-Firmware-ZT706S.OSC` |
-
-Each build folder also contains `firmware.bin`. For the firmware environments, this `.bin`
-has a board marker and Recovery accepts it as well. After a `.bin` install, localized text uses the
-matching font pack already on the drive.
-
-The firmware build keeps the metrics of the localized fonts (`src/ui/fonts/`) and the bitmaps English
-needs in the firmware and takes the other bitmaps into the font pack of the `.OSC`
-([`scripts/font_pack.py`](scripts/font_pack.py)).
-The host tests draw the checked-in fonts as they are.
-To build one device only, run, for example, `pio run -e recovery -e firmware` for ZT703S.
-
-The firmware version is taken from [`VERSION`](VERSION).
-
-## Third-party components
-
-The STM32 dependencies are included in [`vendor/`](vendor):
-
-- STM32CubeH7: CMSIS, HAL and USB Device library (ST)
-- CMSIS-DSP (Arm, Apache-2.0)
-- zlib (zlib License)
-- FatFs (ChaN)
-- LVGL 9.6.0 (MIT)
-- ArduinoJson 6.21.5 (MIT)
-- IBM Plex Sans, Noto Sans Mono and Noto Sans SC fonts (SIL OFL 1.1)
-
-Each component keeps its own license file. The optional ESP32-C3 companion includes [Arm CMSIS-DAP](src/esp32c3/main/swd/arm) and builds against ESP-IDF.
-
-## Contributing
-
-Bug reports, ZT706S test results and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md)
-and the [Code of Conduct](CODE_OF_CONDUCT.md). Questions go to
-[Discussions](https://github.com/bve/OpenOSC/discussions); security problems are reported as described
-in [SECURITY.md](SECURITY.md).
-
-For the code base, see the contributor pages in the wiki:
-[Building](https://github.com/bve/OpenOSC/wiki/Building),
-[Architecture Overview](https://github.com/bve/OpenOSC/wiki/Architecture-Overview),
-[Source Layout](https://github.com/bve/OpenOSC/wiki/Source-Layout) and
-[Memory and Flash Layout](https://github.com/bve/OpenOSC/wiki/Memory-and-Flash-Layout).
-
-## License
-
-OpenOSC is licensed under the [GNU General Public License v3.0](LICENSE).
-
-All product names and trademarks belong to their respective owners. This project is not
-affiliated with or endorsed by the device manufacturer.
-
-## Support the project
-
-If OpenOSC is useful to you, you can support its development:
-
-- [Ko-fi](https://ko-fi.com/val23)
-- [Liberapay](https://liberapay.com/Val23)
-
-## Releases
-
-Releases come out often, and you do not need to install every one: see
-[Why are there so many releases?](https://github.com/bve/OpenOSC/wiki/FAQ) in the FAQ.
-
-## Retro gaming
-
-If you'd like to turn your scopemeter into a retro gaming handheld, check out my
-just-for-fun dual-boot builds at [OpenOSC-RetroGo](https://github.com/bve/OpenOSC-RetroGo).
-
-## Other devices
-
-OpenOSC currently targets the ZT703S and ZT706S, and I can port it to other devices. A port needs
-the device on my bench: its board has to be traced, its peripherals identified and every function
-tested on real hardware. If you'd like OpenOSC on another oscilloscope or multimeter, I'd be
-grateful if you could send me a unit to study. Please get in touch in
-[Discussions](https://github.com/bve/OpenOSC/discussions) first, so we can check the device and
-agree on shipping.
+* Kod bazowy: OpenOSC © upstream authors, **GPL-3.0-only** (plik `LICENSE`) — ten fork publikowany na tych samych warunkach; zmiany: naprawy, funkcje i opisy wymieniowe w §3–4, pliki `PORT_ESP32S3_PL.md` / `docs/DMM_SESSION_LOGGING.md` / workflow.
+* Panel: [Fyfar/openosc-panel](https://github.com/Fyfar/openosc-panel) **MIT** (rewizja `272fb58` + łata PL); gotowy bundle w `firmware/panel-bundle/`.
+* Komponenty: LVGL, ArduinoJson, zlib, FatFs, CMSIS-DSP, CMSIS/HAL ST, Noto/IBM Plex — licencje zgodnie z `vendor/` (GPL dopuszcza łączenie).
+* Niniejszy projekt **nie jest** oficjalnym OpenOSC; producent miernika nie jest powiązany. Instalacja na własną odpowiedzialność.

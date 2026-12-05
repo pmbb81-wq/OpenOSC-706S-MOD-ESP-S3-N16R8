@@ -1,7 +1,6 @@
 #pragma once
 #include "openosc/ui/settings/menu.hpp"
 #include "openosc/ui/editors/property_list.hpp"
-#include <cmath>
 
 namespace openosc::ui {
 // What the user sets up on the Gain and Interleave pages: the cell and the reference volts at the
@@ -11,8 +10,6 @@ struct CalibrationDraft {
     int32_t referenceMillivolts = 3300;
     unsigned referenceStep = 2; // CalibrationRows::ReferenceSteps: 100 mV (3.3 V -> 5 V in 17 steps).
     int32_t interleaveTenths = 0;
-    // The Offset row starts from the offset in force (GitHub #405): taken whenever its edit is not live.
-    void followInterleave(float codes) { interleaveTenths = int32_t(std::lround(codes * 10)); }
 };
 // What the instrument reports for them (DataAccess), computed by the controller for each showing.
 struct CalibrationStatus {

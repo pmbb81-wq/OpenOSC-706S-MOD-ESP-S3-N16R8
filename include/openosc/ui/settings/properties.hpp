@@ -17,6 +17,8 @@ public:
     SettingsProperties(const SettingsMenu &menu, const Preferences &preferences, uint32_t activeRunMode,
                        const CalibrationDraft &draft = {}, const CalibrationStatus &status = {})
         : menu_(menu), prefs_(preferences), activeRunMode_(activeRunMode), calibration_(draft, status) {}
+    void clockTime(int minutes, bool set) { clockMinutes_ = minutes; clockSet_ = set; }
+    int clockMinutes() const { return clockMinutes_; }
     const Preferences &preferences() const { return prefs_; }
     // The interleave as DataAccess reports it: what keeps the request in force from interleaving
     // (InterleaveConditions bits), and the ZT703S offset of the clock that runs (null: not measured).
@@ -38,6 +40,8 @@ public:
     void setNumber(unsigned row, int32_t value) override;
     bool range(unsigned row, int32_t &minimum, int32_t &maximum) const override;
 private:
+    int16_t clockMinutes_ = 0;
+    bool clockSet_ = false;
     SettingsAction action(unsigned row) const { return menu_.entry(row).action; }
     const SettingsMenu &menu_;
     Preferences prefs_;

@@ -184,8 +184,8 @@ void WaveformWidget::service(uint32_t now) {
     fadeAt_ = now;
     if (model_.agePersistence(now) && lv_obj_is_visible(object_)) lv_obj_invalidate(object_);
 }
-bool WaveformWidget::captureReference(unsigned channel) {
-    if (!model_.captureReference(channel))
+bool WaveformWidget::captureReference(unsigned channelMask) {
+    if (!model_.captureReference(channelMask))
         return false;
     if (object_)
         lv_obj_invalidate(object_);

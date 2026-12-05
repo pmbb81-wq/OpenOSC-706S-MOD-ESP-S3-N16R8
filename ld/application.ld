@@ -51,6 +51,7 @@ SECTIONS {
     .acquisition (NOLOAD) : { . = ALIGN(32); KEEP(*(.acquisition)) } > AHB
     .generator (NOLOAD) : { . = ALIGN(32); KEEP(*(.generator)) } > SRAM4
     .settings_workspace (NOLOAD) : { . = ALIGN(32); KEEP(*(.settings_workspace)) . = ALIGN(32); } > SRAM4
+    .scope_reference (NOLOAD) : { . = ALIGN(32); KEEP(*(.scope_reference)) . = ALIGN(32); } > SRAM4
     . = ALIGN(8); _end = .; PROVIDE(end = .);
     /* ITCM (CPU and MDMA only, no DMA1/2 or DMA2D): the protocol decoder's workspace (its job, lease and
        two result sets) and, in OPENOSC_USB_TRACE builds, the trace ring. Reset_Handler enables ITCM and

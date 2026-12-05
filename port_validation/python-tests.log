@@ -1,0 +1,11 @@
+..........................................
+----------------------------------------------------------------------
+Ran 42 tests in 1.097s
+
+OK
+/tmp/tmpxzka_5fp/out/OpenOSC-Companion-ESP32-C3.bin (300 bytes)
+/tmp/tmpxzka_5fp/out/OpenOSC-Companion-ESP32-C3-Recovery.bin (300 bytes)
+/tmp/tmpxzka_5fp/out/OpenOSC-Companion-ESP32-C3-USB.bin (852268 bytes)
+/tmp/tmp38dgdkuz/out/OpenOSC-Companion-ESP32-S3-N16R8.bin (300 bytes)
+/tmp/tmp38dgdkuz/out/OpenOSC-Companion-ESP32-S3-N16R8-Recovery.bin (300 bytes)
+/tmp/tmp38dgdkuz/out/OpenOSC-Companion-ESP32-S3-N16R8-USB.bin (2162988 bytes)

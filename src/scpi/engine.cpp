@@ -9,16 +9,14 @@
 
 namespace openosc::scpi {
 bool Engine::feed(uint8_t byte, uint32_t now) {
-    inputHeld_ = !parser_.feed(byte);
-    if (inputHeld_) return false;
+    if (!parser_.feed(byte)) return false;
     inputAt_ = now; inputPending_ = parser_.inBlock() || byte != '\n'; return true; // An LF inside a block is data.
 }
 bool Engine::endMessage(uint32_t now) {
-    inputHeld_ = !parser_.endMessage();
-    if (inputHeld_) return false;
+    if (!parser_.endMessage()) return false;
     inputAt_ = now; inputPending_ = false; return true;
 }
-void Engine::abortInput() { parser_.reset(); dropBlock(); inputPending_ = inputHeld_ = false; }
+void Engine::abortInput() { parser_.reset(); dropBlock(); inputPending_ = false; }
 void Engine::endDecode() {
     if (decodeTicket_) backend_.decodeEnd(decodeTicket_);
     decodeTicket_ = decodeTotal_ = decodeSent_ = 0;
@@ -62,9 +60,9 @@ void Engine::discardOutput() {
 }
 void Engine::reset() {
     ++generation_;
-    endMeasure(); abortInput(); errors_.clear(); backend_.endSession(); endDecode(); endScreen(); endFile(); endWave();
+    endMeasure(); parser_.reset(); dropBlock(); errors_.clear(); backend_.endSession(); endDecode(); endScreen(); endFile(); endWave();
     responseSize_ = responseAt_ = binaryBytes_ = binarySent_ = padding_ = screenAt_ = arbitraryAt_ = arbitraryBytes_ = 0;
-    binary_ = suffix_ = waitingOperation_ = waitingReading_ = false;
+    binary_ = suffix_ = waitingOperation_ = waitingReading_ = inputPending_ = false;
     waitingWaveform_ = waitingGenerator_ = screenBinary_ = arbitraryBinary_ = false;
     completion_ = Completion::None;
     waveStart_ = 1; waveStop_ = 0; wavePoints_ = 0; wavePeak_ = false; waveChannel_ = preambleChannels_ = 0; ese_ = sre_ = 0;
@@ -80,7 +78,7 @@ size_t Engine::unstaged() const {
 size_t Engine::available() const {
     return responseSize_ - responseAt_ + (binary_ ? (peakStream_ ? waveEnd_ - waveAt_ : binaryBytes_ - binarySent_) : 0) +
            (decodeBinary_ ? decodeTotal_ - decodeSent_ : 0) +
-           (screenBinary_ ? ScreenBytes - screenAt_ : 0) + (arbitraryBinary_ ? arbitraryBytes_ - arbitraryAt_ : 0) + (fileBinary_ ? stageEnd_ - stageAt_ : 0) + padding_ + unsigned(suffix_ && !more()); // The LF only with the file's last bytes.
+           (screenBinary_ ? screenBytes_ - screenAt_ : 0) + (arbitraryBinary_ ? arbitraryBytes_ - arbitraryAt_ : 0) + (fileBinary_ ? stageEnd_ - stageAt_ : 0) + padding_ + unsigned(suffix_ && !more()); // The LF only with the file's last bytes.
 }
 size_t Engine::read(uint8_t *output, size_t capacity) {
     if (!output || !capacity) return 0;
@@ -115,12 +113,12 @@ size_t Engine::read(uint8_t *output, size_t capacity) {
         }
     }
     // DISP:DATA?: the leased BMP; a lease that went (expired and taken) pads the block like a lost frame.
-    if (screenBinary_ && used < capacity && responseAt_ == responseSize_ && screenAt_ < ScreenBytes) {
-        const size_t want = std::min<size_t>(ScreenBytes - screenAt_, capacity - used);
+    if (screenBinary_ && used < capacity && responseAt_ == responseSize_ && screenAt_ < screenBytes_) {
+        const size_t want = std::min<size_t>(screenBytes_ - screenAt_, capacity - used);
         const size_t n = screenTicket_ ? backend_.screenRead(screenTicket_, screenAt_, output + used, want) : 0;
-        if (!n) { padding_ = ScreenBytes - screenAt_; screenAt_ = ScreenBytes; errors_.push(-230); }
+        if (!n) { padding_ = screenBytes_ - screenAt_; screenAt_ = screenBytes_; errors_.push(-230); }
         else { used += n; screenAt_ += uint32_t(n); }
-        if (screenAt_ == ScreenBytes) endScreen(); // Every byte sent (or owed as padding): the buffer is free.
+        if (screenAt_ == screenBytes_) endScreen(); // Every byte sent (or owed as padding): the buffer is free.
     }
     // SOUR:ARB:DATA?: the waveform loaded when it was asked; another one loaded meanwhile pads it.
     if (arbitraryBinary_ && used < capacity && responseAt_ == responseSize_ && arbitraryAt_ < arbitraryBytes_) {
@@ -135,7 +133,7 @@ size_t Engine::read(uint8_t *output, size_t capacity) {
     }
     while (used < capacity && padding_) { output[used++] = 0; --padding_; }
     if (used < capacity && suffix_ && !padding_ && (!binary_ || binarySent_ == binaryBytes_) && (!decodeBinary_ || decodeSent_ == decodeTotal_) &&
-        (!screenBinary_ || screenAt_ == ScreenBytes) && (!arbitraryBinary_ || arbitraryAt_ == arbitraryBytes_) && fileDone()) {
+        (!screenBinary_ || screenAt_ == screenBytes_) && (!arbitraryBinary_ || arbitraryAt_ == arbitraryBytes_) && fileDone()) {
         output[used++] = '\n'; suffix_ = false; binary_ = false; decodeBinary_ = false; screenBinary_ = false; arbitraryBinary_ = false;
         endFile(); endWave();
     }
@@ -161,11 +159,6 @@ void Engine::idle(uint32_t now) {
     else backend_.releaseFrame();
     preambleChannels_ = 0;
 }
-void Engine::yieldFrame() {
-    if (!backend_.leased()) return;
-    backend_.releaseFrame();
-    preambleChannels_ = 0;
-}
 void Engine::poll(uint32_t now) {
     now_ = now;
     followParallel();
@@ -180,11 +173,9 @@ void Engine::poll(uint32_t now) {
     const uint32_t faults = backend_.generator().faults;
     if (generatorFaultsKnown_ && faults != generatorFaults_) errors_.push(-240);
     generatorFaults_ = faults; generatorFaultsKnown_ = true;
-    // The transport retries refused input when dispatch makes room in the queue.
-    if (inputHeld_ && parser_.holding()) inputAt_ = now;
     if (inputPending_ && int32_t(now - inputAt_) >= 3000) { // A block cut short (or after #0) too: its stage goes.
         errors_.push(parser_.inBlock() ? -161 : -102);
-        abortInput();
+        parser_.reset(); dropBlock(); inputPending_ = false;
     }
     fillStage(); // The next file bytes, here in the foreground.
     fillWave();  // And the next peak pairs.
@@ -251,15 +242,13 @@ void Engine::dispatch(const Command &c) {
     usbtrace::mark(usbtrace::Tag::Command, head);
     if (c.error) { error(c.error, c.query); return; }
     if (c.block) { if (!uploadCommand(c)) arbitraryCommand(c); return; } // Only MMEM:UPL:DATA and SOUR:ARB:DATA take a block (blockBegin).
-    if (settingsCommand(c)) return; // The path is an argument to both the query and the write.
     const bool queryArgument = Header::matches(c.header, "WAVeform:MEASure") || Header::matches(c.header, "WAVeform:ENVelope") ||
                                Header::matches(c.header, "WAVeform:VIEW") ||
                                Header::matches(c.header, "MMEMory:CATalog") ||
                                Header::matches(c.header, "MMEMory:DATA") ||
                                Header::matches(c.header, "DECode:LIN:LENGth");
-    if (c.query && *c.argument && !queryArgument && !menuQuery(c.header)) { error(-108,true); return; }
-    if (common(c) || systemCommand(c) || uploadCommand(c) || generatorCommand(c) || decodeCommand(c) ||
-        analysisDataCommand(c) || menuCommand(c)) return;
+    if (c.query && *c.argument && !queryArgument) { error(-108,true); return; }
+    if (common(c) || systemCommand(c) || uploadCommand(c) || generatorCommand(c) || decodeCommand(c)) return;
     if (meterPrefixed(c)) return;
     if (!parallelLatched_) {
         if (backend_.multimeter() ? meterCommand(c) : scopeStateCommand(c) || scopeCommand(c)) return;

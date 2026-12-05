@@ -1,5 +1,4 @@
 from pathlib import Path
-import os
 import sys
 
 Import("env")
@@ -54,23 +53,10 @@ if image_kind == "application":
     # The localized faces: their metrics and English's bitmaps into this build, the others into the
     # package's font pack.
     fonts = generated / "fonts"
-    catalog = root / "src/i18n"
     try:
-        language = os.environ.get("OPENOSC_RELEASE_LANGUAGE")
-        locales = i18n.release_locales(language) if language else None
-        if locales is not None:
-            catalog = generated / "i18n"
-            header, source, _ = i18n.render(locales)
-            header_path = catalog / "openosc/i18n/text_id.hpp"
-            header_path.parent.mkdir(parents=True, exist_ok=True)
-            for path, content in ((header_path, header), (catalog / "catalog.cpp", source)):
-                if not path.exists() or path.read_text(encoding="utf-8") != content:
-                    path.write_text(content, encoding="utf-8")
-            env.Prepend(CPPPATH=[str(catalog)])
-        font_pack.generate(fonts, locales=locales)
-    except (OSError, i18n.LocaleError, font_pack.PackError) as error:
-        sys.exit(f"Localized firmware: {error}")
-    env.BuildSources(env.subst("$BUILD_DIR/i18n"), str(catalog), src_filter=["-<*>", "+<catalog.cpp>"])
+        font_pack.generate(fonts)
+    except (OSError, font_pack.PackError) as error:
+        sys.exit(f"Font pack: {error}")
     env.Append(CPPPATH=[str(fonts), str(root / "vendor/lvgl")]) # lvgl.h for these files as for the project's.
     env.BuildSources(env.subst("$BUILD_DIR/generated_fonts"), str(fonts), src_filter=["+<*.c>"])
     env.Append(CPPPATH=[str(cmsis_dsp.INCLUDE)], CPPDEFINES=cmsis_dsp.DEFINES)
@@ -97,11 +83,10 @@ if image_kind == "application":
         marked = module.add_trailer(image.read_bytes(), board)
         image.write_bytes(marked)
         pack = (fonts / "font_pack.bin").read_bytes() # The pack this image was compiled against.
-        resources = [(module.RESOURCE_FONTS, pack)] if pack else []
-        output.write_bytes(module.bundle(module.package(marked, version, board), resources, board))
-        resource = f"font pack {font_pack.file_name(pack)}" if pack else "no font pack required"
+        output.write_bytes(module.bundle(module.package(marked, version, board),
+                                         [(module.RESOURCE_FONTS, pack)], board))
         print(f"Packaged {output.name}: {output.stat().st_size} bytes, version {version}, "
-              f"{resource}")
+              f"font pack {font_pack.file_name(pack)}")
 
     env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", package_application)
 elif image_kind == "recovery":

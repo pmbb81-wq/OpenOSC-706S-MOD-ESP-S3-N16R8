@@ -19,9 +19,13 @@ struct IdleSettings {
     static constexpr const char *WakeKeys[WakeCount]={"off","dmm","scope","both"};
     static constexpr i18n::TextId WakeNames[WakeCount]={i18n::TextId::Off,i18n::TextId::WakeMeter,i18n::TextId::WakeScope,i18n::TextId::WakeBoth};
     Wake wake=Wake::Off;
+    uint8_t clockSaverSeconds=0;
+    uint8_t clockFont=0, clockSize=0;
+    static constexpr unsigned ClockSizes[] = {64, 72, 80};
+    static constexpr unsigned ClockSizeCount = sizeof ClockSizes / sizeof *ClockSizes;
+    static constexpr unsigned ClockFontCount = 3;
     bool meterWakes() const { return wake==Wake::Meter || wake==Wake::Both; }
     bool scopeWakes() const { return wake==Wake::Scope || wake==Wake::Both; }
-    static constexpr uint32_t BacklightChoices[]={0,30,60,120}; // backlightSeconds: Off or these.
     static constexpr uint32_t DimLevels[]={0,5,10,15,20,25};
     static constexpr uint32_t OffChoices[]={0,15,30,60}, LegacyOff[]={1,10,120};
     static bool legacyOff(uint32_t minutes) { for (uint32_t m : LegacyOff) if (m==minutes) return true; return false; }
@@ -34,12 +38,18 @@ struct IdleSettings {
         for (unsigned i=n; i-- > 0;) if (OffChoices[i]<minutes) return OffChoices[i];
         return OffChoices[n-1];
     }
+    static constexpr uint32_t BacklightChoices[] = {0, 30, 60, 300, 600, 1800, 3600, 7200, 10800, 18000};
+    static constexpr bool validBacklight(uint32_t seconds) {
+        if (seconds == 120) return true; // Keep existing two-minute settings readable.
+        for (auto value : BacklightChoices) if (value == seconds) return true;
+        return false;
+    }
     bool valid() const {
-        bool dim=false,off=legacyOff(powerOffMinutes),backlight=false;
+        bool dim=false,off=legacyOff(powerOffMinutes);
         for (uint32_t level : DimLevels) dim=dim || dimPercent==level;
         for (uint32_t m : OffChoices) off=off || powerOffMinutes==m;
-        for (uint32_t s : BacklightChoices) backlight=backlight || backlightSeconds==s;
-        return dim && off && backlight && unsigned(wake)<WakeCount;
+        return dim && off && (clockSaverSeconds==0 || clockSaverSeconds==30 || clockSaverSeconds==60 || clockSaverSeconds==120) &&
+               clockFont < ClockFontCount && clockSize < ClockSizeCount && unsigned(wake)<WakeCount && validBacklight(backlightSeconds);
     }
     uint32_t dimmedBrightness(uint32_t brightness) const { return dimPercent<brightness ? dimPercent : brightness; }
     // Whether the key that ends the sleep only wakes (InputService::wake takes its stroke): only when
@@ -56,6 +66,8 @@ public:
     // key-only, so continuous triggers never starve the block cache's quiet service (store()).
     void measured(uint32_t now) { restart(now); }
     uint32_t quietMs(uint32_t now) const { return now-keyAt_; } // Since the last key.
+    uint32_t inactiveMs(uint32_t now) const { return now-activityAt_; }
+    bool powerOffWarning() const { return warned_; }
     State poll(uint32_t now,bool inhibitPowerOff) {
         State state{};
         if (inhibitPowerOff) { offAt_=now; warned_=offSent_=false; }

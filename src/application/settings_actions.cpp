@@ -1,6 +1,7 @@
 #include "openosc/application/controller.hpp"
 #include "openosc/i18n/utf8.hpp"
 #include "openosc/i18n/text.hpp"
+#include <algorithm>
 #include <cmath>
 #include "openosc/platform/clocks.hpp"
 #include "openosc/platform/input.hpp"
@@ -18,13 +19,11 @@ ui::SettingsProperties ApplicationController::settingsRows() const {
     for (unsigned c = 0; c < 2; ++c) status.factoryGainHundredths[c] = uint16_t(std::lround(data_.factoryScaleGain(c) * 100));
     status.interleaveInForce = data_.interleaveOffset();
     status.interleaveSaved = data_.savedInterleave().offset; status.interleaveSavedEnabled = data_.savedInterleave().enabled;
-    // The Offset row shows and starts from the offset in force (a measurement, Save, Cancel, Reset, a
-    // reload or SCPI may change it); only its live edit keeps the value being chosen.
-    auto draft = calibrationDraft_;
-    const bool editing = state_.settingsOpen && navigator_.mode() == ui::PropertyNavigator::Mode::Number &&
-                         settingsMenu_.current().action == ui::SettingsAction::InterleaveOffset;
-    if (!editing) draft.followInterleave(status.interleaveInForce);
-    ui::SettingsProperties rows(settingsMenu_, prefs_, ClockControl::activeMode(), draft, status);
+    ui::SettingsProperties rows(settingsMenu_, prefs_, ClockControl::activeMode(), calibrationDraft_, status);
+    const int minutes = clockMinutes();
+    const bool editingClock = navigator_.mode() == ui::PropertyNavigator::Mode::Number &&
+                              settingsMenu_.entry(navigator_.row()).action == ui::SettingsAction::ClockTime;
+    rows.clockTime(editingClock ? clockDraftMinutes_ : std::max(0, minutes), editingClock || minutes >= 0);
     const auto *clocked = data_.interleaveOffsetAtClock();
     rows.interleave({data_.interleaveBlockers(), data_.interleaveCalibrated(), clocked ? *clocked : 0.f,
                      data_.interleaveMeasurement().active()});
@@ -56,10 +55,20 @@ void ApplicationController::settingsKeys(uint32_t keys, uint32_t now) {
         return;
     }
     auto rows = settingsRows();
-    // An edit begins from the draft shown (the interleave offset in force), not from an older one.
-    if (navigator_.mode() == ui::PropertyNavigator::Mode::Browse) calibrationDraft_ = rows.calibration();
+    const bool clockRow = settingsMenu_.entry(navigator_.row()).action == ui::SettingsAction::ClockTime;
+    const bool wasEditingClock = clockRow && navigator_.mode() == ui::PropertyNavigator::Mode::Number;
     const auto outcome = navigator_.keys(keys, rows);
     settingsMenu_.select(navigator_.row());
+    if (clockRow && (wasEditingClock || navigator_.mode() == ui::PropertyNavigator::Mode::Number)) {
+        clockDraftMinutes_ = rows.clockMinutes();
+        if (wasEditingClock && (keys & Keypad::Menu) && !(keys & Keypad::F4)) {
+            clockStartSeconds_ = clockDraftMinutes_ * 60;
+            manualClock_ = true;
+            clockSetAtUs_ = data_.nowUs();
+        }
+        showSettings();
+        return;
+    }
     switch (outcome) {
     case Outcome::Back:
         if (!back()) return;
@@ -122,19 +131,21 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     }
     if (chosen.scope.interleave != prefs_.scope.interleave) selectInterleave(scope::InterleaveMode(chosen.scope.interleave), now);
     if (chosen.showFps != prefs_.showFps) counterStale_ = true; // Redrawn on the next display pass.
-    const bool idle = chosen.idle.backlightSeconds != prefs_.idle.backlightSeconds || chosen.idle.dimPercent != prefs_.idle.dimPercent ||
+    const bool idle = chosen.idle.clockSaverSeconds != prefs_.idle.clockSaverSeconds ||
+                      chosen.idle.backlightSeconds != prefs_.idle.backlightSeconds || chosen.idle.dimPercent != prefs_.idle.dimPercent ||
                       chosen.idle.powerOffMinutes != prefs_.idle.powerOffMinutes;
     prefs_.brightness = chosen.brightness; prefs_.showFps = chosen.showFps; prefs_.batteryDisplay = chosen.batteryDisplay;
     prefs_.batteryGainPermille = chosen.batteryGainPermille; prefs_.batteryOffsetMv = chosen.batteryOffsetMv;
     battery_.trim(prefs_.batteryGainPermille, prefs_.batteryOffsetMv); // Shown at once, the low verdict untouched.
+    prefs_.clockColor = chosen.clockColor;
+    if (prefs_.clockZone != chosen.clockZone) manualClock_ = false;
+    prefs_.clockZone = chosen.clockZone;
+    prefs_.saverStyle = chosen.saverStyle;
+    prefs_.weatherColor = chosen.weatherColor;
+    prefs_.weatherSpeed = chosen.weatherSpeed;
     prefs_.idle = chosen.idle;
     prefs_.generatorStartup = chosen.generatorStartup; // The confirmed state is already followed.
-    prefs_.generatorReference = chosen.generatorReference;
-    data_.referenceOutput(prefs_.generatorReference);
     prefs_.panReverse = chosen.panReverse; prefs_.holdTime = chosen.holdTime;
-    prefs_.scopeAdjustmentPopups = chosen.scopeAdjustmentPopups;
-    prefs_.meterAdjustmentPopups = chosen.meterAdjustmentPopups;
-    if (uiReady_) dismissDisabledAdjustment();
     prefs_.menuLeftStep = chosen.menuLeftStep;
     // Menu contrast (GitHub #44): the next menu draw takes it; the open Settings page is redrawn after this.
     prefs_.menuContrast = chosen.menuContrast; view_.menuContrast(prefs_.menuContrast);
@@ -143,16 +154,17 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     if (chosen.language != prefs_.language) {
         if (selectLanguage(chosen.language)) {
             prefs_.language = chosen.language;
-            rebuildView();
+            buildView();
         } else view_.notify(Tooltip::Critical, tr(TextId::MsgLanguageFontsMissing), now); // Kept: the fonts are missing.
     }
     prefs_.clockIndicator = chosen.clockIndicator; // Shown or hidden on the next display pass.
     prefs_.meter.largeReading = chosen.meter.largeReading;
+    prefs_.meter.highVoltageWarning = chosen.meter.highVoltageWarning;
     prefs_.meterRememberFunction = chosen.meterRememberFunction;
     // Swap CH1/CH2: relabelled at once, a held record included; no capture, option or readout changes.
     prefs_.swapChannels = chosen.swapChannels; view_.channelView(plot::ChannelView{prefs_.swapChannels != 0});
     prefs_.tooltipsHidden = chosen.tooltipsHidden; view_.tooltips(prefs_.tooltipsHidden); // A notice of a kind hidden goes now.
-    prefs_.scope.keys = chosen.scope.keys; // Scope key settings take effect on the next press.
+    prefs_.scope.keys = chosen.scope.keys; // Read by the next AUTO, F2 or F4 stroke.
     if (idle) { idle_.configure(prefs_.idle, now); dimmed_ = false; }
     applyBrightness();
     changed(now);

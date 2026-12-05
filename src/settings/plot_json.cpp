@@ -26,6 +26,8 @@ void PlotJson::encode(JsonObject root, const plot::Options &o) {
     root["pan_ppb"] = o.panPpb;
     root["pan_permille"] = (o.panPpb + (o.panPpb < 0 ? -500000 : 500000)) / 1000000; // For older firmware.
     root["persistence_ms"] = o.persistenceMs;
+    if (o.referenceColors[0] != 0) root["ref1_color"] = o.referenceColors[0];
+    if (o.referenceColors[1] != 2) root["ref2_color"] = o.referenceColors[1];
     root["averaging"] = o.averaging;
     root["lock_trigger"] = o.lockTrigger;
     root["show_trigger"] = o.showTrigger;
@@ -42,8 +44,6 @@ void PlotJson::encode(JsonObject root, const plot::Options &o) {
     spectrum["scale"]=o.spectrum.scale==scope::SpectrumScale::Dbfs ? "dbfs" : "linear";
     spectrum["remove_dc"]=o.spectrum.removeDc;
     if (o.spectrum.fullRate) spectrum["full_rate"]=true;
-    if (o.spectrum.averages>1) spectrum["averages"]=o.spectrum.averages; // GitHub #335: written only when on.
-    if (o.spectrum.thd) spectrum["thd"]=true;
     auto counter=root.createNestedObject("counter");
     counter["source"]=o.counter.source; counter["average"]=o.counter.average; counter["ppm"]=o.counter.ppm;
     if (o.counter.estimate) counter["estimate"]=o.counter.estimate; // #172, #173: written only when on.

@@ -28,6 +28,14 @@ void loadApPassword(nvs_handle_t nvs, char (&password)[PasswordBytes + 1]) {
     }
     std::strcpy(password, DefaultApPassword);
 }
+void loadPortalPassword(nvs_handle_t nvs, char (&password)[PasswordBytes + 1]) {
+    // An unset or damaged entry leaves the pages open, exactly as earlier builds were.
+    password[0] = '\0';
+    if (!nvs) return;
+    size_t size = sizeof password;
+    if (nvs_get_str(nvs, PortalPasswordKey, password, &size) != ESP_OK || !validApPassword(password))
+        password[0] = '\0';
+}
 bool savedStation(nvs_handle_t nvs, char (&ssid)[SsidBytes + 1], char (&password)[PasswordBytes + 1]) {
     size_t size = sizeof ssid;
     if (nvs_get_str(nvs, "ssid", ssid, &size) != ESP_OK || !*ssid) return false;

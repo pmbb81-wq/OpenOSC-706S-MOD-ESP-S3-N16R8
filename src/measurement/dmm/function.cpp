@@ -1,5 +1,4 @@
 #include "openosc/measurement/dmm/function.hpp"
-#include <cmath>
 #include <cstring>
 
 namespace openosc::dmm {
@@ -27,34 +26,28 @@ Function Functions::identify(const Result &r) {
     default: return Function::Unknown;
     }
 }
-bool Functions::voltageDbm(const Result &r, double &dbm) {
-    const Function f = identify(r);
-    if ((f != Function::VoltageAc && f != Function::MillivoltsAc) || r.peerRelative || !r.primary.valid() ||
-        r.primary.si <= 0) return false;
-    // 10 log10(V^2 / (R * 1 mW)) = 20 log10(V) - 10 log10(R * 1e-3 W).
-    dbm = 20 * std::log10(r.primary.si) - 10 * std::log10(DbmReferenceOhms * 1e-3);
-    return true;
-}
 CommandGroup Functions::group(Function f) {
-    if (f == Function::VoltageDc || f == Function::VoltageAc) return CommandGroup::Voltage;
+    if (f == Function::VoltageDc || f == Function::VoltageAc || f == Function::VoltageAcVfc) return CommandGroup::Voltage;
     if (f >= Function::Resistance && f <= Function::Capacitance) return CommandGroup::ResistanceGroup;
     if (f == Function::CurrentDc || f == Function::CurrentAc) return CommandGroup::Current;
     if (f == Function::MillivoltsDc || f == Function::MillivoltsAc || f == Function::Temperature) return CommandGroup::Millivolts;
     return CommandGroup::Milliamps;
 }
 bool FunctionSelector::request(Function function, const Result &latest, uint32_t now, uint64_t minimumTimestampUs) {
-    if (function >= Function::Temperature || (busy() && function != requested_)) return false;
+    const bool selectable = function < Function::Temperature ||
+        (Functions::VfcModel && function == Function::VoltageAcVfc);
+    if (!selectable || (busy() && function != requested_)) return false;
     if (busy()) return true;
     requested_ = function; attempts_ = 0; sequence_ = latest.sequence; nextAt_ = now; deadline_ = now + DeadlineMs;
     minimumTimestampUs_ = minimumTimestampUs;
-    status_ = latest.sequence && latest.timestampUs >= minimumTimestampUs_ && Functions::identify(latest) == function ? DataStatus::Ok : DataStatus::Busy;
+    status_ = latest.sequence && latest.timestampUs >= minimumTimestampUs_ && Functions::selection(latest) == function ? DataStatus::Ok : DataStatus::Busy;
     return true;
 }
 bool FunctionSelector::poll(const Result &latest, uint32_t now, CommandGroup &command) {
     if (!busy()) return false;
     if (int32_t(now - deadline_) >= 0) { status_ = DataStatus::Timeout; return false; }
     if (latest.timestampUs < minimumTimestampUs_) return false;
-    const Function shown = latest.sequence ? Functions::identify(latest) : Function::Unknown;
+    const Function shown = latest.sequence ? Functions::selection(latest) : Function::Unknown;
     if (latest.sequence && shown == requested_) { status_ = DataStatus::Ok; return false; }
     if (!latest.sequence || int32_t(now - nextAt_) < 0) return false;
     // Another key only once the last one has shown (see KeySettleMs); otherwise wait for the deadline.

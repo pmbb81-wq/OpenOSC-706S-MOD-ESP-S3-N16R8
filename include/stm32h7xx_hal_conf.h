@@ -10,6 +10,9 @@
 #define HAL_PCD_MODULE_ENABLED
 #ifdef OPENOSC_APPLICATION
 #define HAL_ADC_MODULE_ENABLED
+#define HAL_JPEG_MODULE_ENABLED
+#define HAL_MDMA_MODULE_ENABLED
+#define USE_HAL_JPEG_REGISTER_CALLBACKS 0U
 #define USE_HAL_ADC_REGISTER_CALLBACKS 0U
 #endif
 #ifndef HSE_VALUE
@@ -41,6 +44,8 @@
 #include "stm32h7xx_hal_pcd.h"
 #ifdef OPENOSC_APPLICATION
 #include "stm32h7xx_hal_adc.h"
+#include "stm32h7xx_hal_mdma.h"
+#include "stm32h7xx_hal_jpeg.h"
 #endif
 #define assert_param(expression) ((void)0U)
 

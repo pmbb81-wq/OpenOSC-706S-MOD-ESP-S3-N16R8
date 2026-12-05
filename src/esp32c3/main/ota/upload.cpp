@@ -11,6 +11,11 @@
 
 namespace openosc::companion::ota {
 namespace {
+#if CONFIG_IDF_TARGET_ESP32S3
+constexpr auto TargetChip = ESP_CHIP_ID_ESP32S3;
+#else
+constexpr auto TargetChip = ESP_CHIP_ID_ESP32C3;
+#endif
 constexpr size_t Descriptor = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
 constexpr size_t ProbeBytes = Descriptor + sizeof(esp_app_desc_t);
 static_assert(ProbeBytes == 288); // The browser sends this prefix before restarting into Recovery.
@@ -43,7 +48,7 @@ bool matches(const uint8_t *prefix, const char (&project)[N]) {
     esp_app_desc_t app{};
     std::memcpy(&image, prefix, sizeof image);
     std::memcpy(&app, prefix + Descriptor, sizeof app);
-    return image.magic == ESP_IMAGE_HEADER_MAGIC && image.chip_id == ESP_CHIP_ID_ESP32C3 &&
+    return image.magic == ESP_IMAGE_HEADER_MAGIC && image.chip_id == TargetChip &&
            app.magic_word == ESP_APP_DESC_MAGIC_WORD && !std::memcmp(app.project_name, project, N);
 }
 
@@ -52,11 +57,47 @@ esp_err_t error(httpd_req_t *req, const char *message, httpd_err_code_t code = H
     httpd_resp_send_err(req, code, message);
     return ESP_FAIL;
 }
+
+// "MAJOR.MINOR.PATCH" from the image descriptor; anything else compares as unknown (accepted).
+bool parseVersion(const char *text, unsigned &value) {
+    unsigned parts[3]{};
+    const char *at = text;
+    for (unsigned &part : parts) {
+        unsigned digits = 0;
+        while (*at >= '0' && *at <= '9') {
+            part = part * 10 + unsigned(*at - '0');
+            if (++digits > 3) return false;
+            ++at;
+        }
+        if (!digits) return false;
+        if (at == text) return false;
+        if (&part != &parts[2]) {
+            if (*at != '.') return false;
+            ++at;
+        }
+    }
+    value = parts[0] * 1000000u + parts[1] * 1000u + parts[2];
+    return true;
+}
+
+// Block silent downgrades through the web update; ?force=1 keeps the escape hatch.
+bool versionAcceptable(httpd_req_t *req, const uint8_t *prefix) {
+    const esp_partition_t *target = companion();
+    esp_app_desc_t current{};
+    if (!target || !esp_ota_get_partition_description(target, &current)) return true; // Nothing installed yet.
+    esp_app_desc_t candidate{};
+    std::memcpy(&candidate, prefix + Descriptor, sizeof candidate);
+    unsigned have = 0, wanted = 0;
+    if (!parseVersion(current.version, have) || !parseVersion(candidate.version, wanted) || wanted >= have) return true;
+    char query[48];
+    return httpd_req_get_url_query_str(req, query, sizeof query) == ESP_OK && !std::strcmp(query, "force=1");
+}
 }
 
 bool applicationProbe(httpd_req_t *req) {
     uint8_t prefix[ProbeBytes];
-    return req->content_len == sizeof prefix && read(req, prefix, sizeof prefix, false) && matches(prefix, AppProject);
+    return req->content_len == sizeof prefix && read(req, prefix, sizeof prefix, false) &&
+           matches(prefix, AppProject) && versionAcceptable(req, prefix);
 }
 
 esp_err_t uploadApplication(httpd_req_t *req) {
@@ -68,8 +109,8 @@ esp_err_t uploadApplication(httpd_req_t *req) {
     if (!watchdog.registered())
         return error(req, "Could not start the update watchdog.", HTTPD_500_INTERNAL_SERVER_ERROR);
     uint8_t bytes[1024];
-    if (!read(req, bytes, ProbeBytes) || !matches(bytes, AppProject))
-        return error(req, "Select the unmerged ESP32-C3 companion application .bin.");
+    if (!read(req, bytes, ProbeBytes) || !matches(bytes, AppProject) || !versionAcceptable(req, bytes))
+        return error(req, "Select the unmerged ESP32 companion application .bin (not older, or force it).");
     esp_ota_handle_t upload;
     if (esp_ota_begin(partition, OTA_WITH_SEQUENTIAL_WRITES, &upload) != ESP_OK)
         return error(req, "Could not open the application slot.", HTTPD_500_INTERNAL_SERVER_ERROR);
@@ -104,7 +145,7 @@ esp_err_t uploadRecovery(httpd_req_t *req) {
     if (!first || !watchdog.registered())
         return error(req, "Could not prepare the Recovery upload.", HTTPD_500_INTERNAL_SERVER_ERROR);
     if (!read(req, first.get(), sector) || !matches(first.get(), RecoveryProject))
-        return error(req, "Select the OpenOSC ESP32-C3 web Recovery .bin.");
+        return error(req, "Select the OpenOSC ESP32 web Recovery .bin.");
     if (esp_ota_get_boot_partition() != app && !selectApplication())
         return error(req, "Could not keep the companion application selected.", HTTPD_500_INTERNAL_SERVER_ERROR);
 

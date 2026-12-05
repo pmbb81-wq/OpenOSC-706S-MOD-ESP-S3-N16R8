@@ -26,6 +26,10 @@ public:
     // The width the label's text takes with its sign column (pad_left included).
     static int contentWidth(lv_obj_t *label);
     static void release(lv_obj_t *label); // Another screen's use of the label: no sign column.
+    // Once per label (ScreenHost::build): while its font is a Nixie size, every digit is drawn over
+    // the dim unlit cathode stack (U+E000) in the label's own text colour. Any other font: nothing.
+    static void tubes(lv_obj_t *label);
+    static constexpr lv_opa_t UnlitOpacity = LV_OPA_20;
     // A minus before a number; the "----.--" placeholder is not signed.
     static bool negative(const char *text) { return text[0] == '-' && ((text[1] >= '0' && text[1] <= '9') || text[1] == '.'); }
 };

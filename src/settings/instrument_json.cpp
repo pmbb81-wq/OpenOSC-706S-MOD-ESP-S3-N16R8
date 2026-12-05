@@ -38,7 +38,7 @@ constexpr const char *thermocoupleTypes[] = {"b", "e", "j", "k", "n", "r", "s", 
 static_assert(sizeof thermocoupleTypes / sizeof *thermocoupleTypes == unsigned(dmm::ThermocoupleType::Count), "a key per thermocouple type");
 constexpr const char *factoryRecordFormats[] = {"auto", "long", "compact", "mkr"}; // FactoryRecordPolicy.
 constexpr const char *displays[] = {"primary", "statistics", "trend", "analog"};
-constexpr const char *faces[] = {"ibm", "mono", "segment"}, *palettes[] = {"dark", "amber", "paper"};
+constexpr const char *faces[] = {"ibm", "mono", "segment", "nixie"}, *palettes[] = {"dark", "amber", "paper"};
 constexpr uint32_t trendSpans[] = {10, 30, 60, 120, 300, 600, 1800, 3600}; // dmm::History::SpanSeconds.
 constexpr const char *presets[] = {"custom", "hybrid"}; // meter.appearance_preset (MeterPreferences::preset).
 // scope.keys (ScopeKeys): AUTO and the F2/F4 holds, in the order of their enums.
@@ -60,8 +60,6 @@ void keys(JsonObjectConst object, ScopeKeys &output) {
     option(object, "f4_hold", shortcut, shortcuts);
     if (ScopeKeys::available(shortcut)) output.shortcut = shortcut;
     boolean(object, "keep_zoom", output.keepZoom);
-    boolean(object, "invert_scale", output.invertScale);
-    boolean(object, "keep_offset", output.keepOffset);
 }
 static_assert(sizeof displays / sizeof *displays == MeterPreferences::Displays && sizeof faces / sizeof *faces == MeterPreferences::Faces &&
               sizeof palettes / sizeof *palettes == MeterPreferences::Palettes && sizeof presets / sizeof *presets == MeterPreferences::Presets);
@@ -151,37 +149,6 @@ void sessionLog(JsonArrayConst array, dmm::LogSettings &output) {
 void sessionLog(JsonObject meter, const dmm::LogSettings &values) {
     auto array = meter.createNestedArray("log");
     array.add(unsigned(values.mode())); array.add(values.intervalS()); array.add(values.durationS()); array.add(values.thresholdPermille());
-}
-// meter.voltage_warning (GitHub #327) as [enabled, dc_v, ac_v, "<colour key>" | "default"], absent at the
-// defaults: the shortest form, as meter.log. "default" is the reading's own colour (ColorValue::Inherit).
-// Each element stands alone: a wrong type, a threshold outside VoltageWarning's limits, a custom RGB or
-// an unknown name keeps its default.
-constexpr const char *ownColor = "default";
-void voltageWarning(JsonArrayConst array, MeterPreferences &output) {
-    dmm::VoltageWarning value;
-    uint8_t color = MeterPreferences::DefaultWarningColor;
-    if (array[0].is<bool>()) value.enabled = array[0].as<bool>();
-    auto take = [&](unsigned index, uint8_t dmm::VoltageWarning::*field) {
-        if (!array[index].is<uint8_t>()) return;
-        auto next = value;
-        next.*field = array[index].as<uint8_t>();
-        if (next.valid()) value = next;
-    };
-    take(1, &dmm::VoltageWarning::dcVolts);
-    take(2, &dmm::VoltageWarning::acVolts);
-    if (const char *name = array[3].as<const char *>()) {
-        const uint8_t named = ColorCatalog::byKey(name);
-        if (!std::strcmp(name, ownColor)) color = ColorValue::Inherit;
-        else if (named < ColorCatalog::Swatches) color = named;
-    }
-    output.voltageWarning = value;
-    output.voltageWarningColor = color;
-}
-void voltageWarning(JsonObject meter, const MeterPreferences &values) {
-    if (values.voltageWarning == dmm::VoltageWarning{} && values.voltageWarningColor == MeterPreferences::DefaultWarningColor) return;
-    auto array = meter.createNestedArray("voltage_warning");
-    array.add(values.voltageWarning.enabled); array.add(values.voltageWarning.dcVolts); array.add(values.voltageWarning.acVolts);
-    array.add(values.voltageWarningColor < ColorCatalog::Swatches ? ColorCatalog::swatch(values.voltageWarningColor).key : ownColor);
 }
 // scope.decoder: every field optional; an invalid one (type, name, range) keeps the decoder's
 // defaults whole, never rejects the file (the decoder is not worth losing the Scope's settings).
@@ -381,6 +348,7 @@ bool InstrumentJson::parse(JsonObjectConst scope, JsonObjectConst meter, Prefere
         !choice(scope, "factory_record_format", s.factoryRecordFormat, factoryRecordFormats) ||
         !choice(meter, "display", output.meter.display, displays) ||
         !boolean(meter, "large_reading", output.meter.largeReading) ||
+        !boolean(meter, "high_voltage_warning", output.meter.highVoltageWarning) ||
         !boolean(meter, "remember_function", output.meterRememberFunction) ||
         !boolean(meter, "statistics", output.meter.statistics) || !boolean(meter, "bar_graph", output.meter.bar) ||
         !boolean(meter, "bar_scale_unit", output.meter.barUnit) || !boolean(meter,"auto",output.meter.automatic) ||
@@ -409,7 +377,6 @@ bool InstrumentJson::parse(JsonObjectConst scope, JsonObjectConst meter, Prefere
     }
     if (meter["hold"].is<JsonObjectConst>()) hold(meter["hold"].as<JsonObjectConst>(), output.meter.hold);
     if (meter["log"].is<JsonArrayConst>()) sessionLog(meter["log"].as<JsonArrayConst>(), output.meter.log);
-    if (meter["voltage_warning"].is<JsonArrayConst>()) voltageWarning(meter["voltage_warning"].as<JsonArrayConst>(), output.meter);
     if (const auto temperature = meter["temperature"].as<JsonObjectConst>(); !temperature.isNull()) {
         dmm::TemperatureSettings settings;
         uint32_t fahrenheit = 0, mcuSensor = 0;
@@ -433,7 +400,9 @@ bool InstrumentJson::parse(JsonObjectConst scope, JsonObjectConst meter, Prefere
                     settings.junctionDeciC = dmm::TemperatureSettings::Unset;
                 }
             }
-            settings.fahrenheit = fahrenheit != 0;
+            settings.unit = fahrenheit ? dmm::TemperatureUnit::Fahrenheit : dmm::TemperatureUnit::Celsius;
+            const auto unit = temperature["unit"].as<JsonString>();
+            if (unit.size() == 1 && unit.c_str()[0] == 'K') settings.unit = dmm::TemperatureUnit::Kelvin;
             settings.source = dmm::JunctionSource(source);
             settings.type = dmm::ThermocoupleType(type);
             output.meter.temperature = settings;
@@ -552,9 +521,8 @@ void InstrumentJson::encode(JsonObject scope, JsonObject meter, const Preference
     keys["auto"] = autoKeys[unsigned(s.keys.automatic)]; keys["f2_hold"] = resetHolds[unsigned(s.keys.reset)];
     keys["f4_hold"] = shortcuts[unsigned(s.keys.destination())];
     if (s.keys.keepZoom) keys["keep_zoom"] = true;
-    if (s.keys.invertScale) keys["invert_scale"] = true;
-    if (s.keys.keepOffset) keys["keep_offset"] = true;
     encodeBode(scope, values.bode);
+    meter["high_voltage_warning"] = values.meter.highVoltageWarning;
     meter["display"] = displays[values.meter.display]; meter["statistics"] = bool(values.meter.statistics); meter["bar_graph"] = bool(values.meter.bar);
     meter["large_reading"] = values.meter.largeReading;
     if (values.meterRememberFunction) meter["remember_function"] = true; // Older builds never see the key while it is off.
@@ -569,12 +537,12 @@ void InstrumentJson::encode(JsonObject scope, JsonObject meter, const Preference
     appearance(meter, values.meter.appearance);
     hold(meter, values.meter.hold);
     sessionLog(meter, values.meter.log);
-    voltageWarning(meter, values.meter);
     const auto &temperature = values.meter.temperature;
     if (!(temperature == dmm::TemperatureSettings{})) {
         auto object = meter.createNestedObject("temperature");
         object["junction_deci_c"] = temperature.junctionDeciC;
-        object["fahrenheit"] = temperature.fahrenheit;
+        object["fahrenheit"] = temperature.unit == dmm::TemperatureUnit::Fahrenheit;
+        if (temperature.unit == dmm::TemperatureUnit::Kelvin) object["unit"] = "K";
         if (temperature.source != dmm::JunctionSource::Manual)
             object["source"] = junctionSources[unsigned(temperature.source)];
         if (temperature.type != dmm::ThermocoupleType::K)

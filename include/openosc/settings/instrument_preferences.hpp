@@ -3,7 +3,6 @@
 #include "openosc/measurement/dmm/hold.hpp"
 #include "openosc/measurement/dmm/log_settings.hpp"
 #include "openosc/measurement/dmm/temperature.hpp"
-#include "openosc/measurement/dmm/voltage_warning.hpp"
 #include <cstdint>
 #include "openosc/acquisition/analysis.hpp"
 #include "openosc/acquisition/readouts.hpp"
@@ -57,7 +56,7 @@ struct ScopePreferences {
 };
 struct MeterPreferences {
     // display: 0 primary, 1 statistics (MIN/MAX/AVG always shown), 2 trend, 3 analog dial (appended: 0..2 keep their meaning).
-    static constexpr uint32_t Displays = 4, Faces = 3, Palettes = 3, AnalogDisplay = 3;
+    static constexpr uint32_t Displays = 4, Faces = 4, Palettes = 3, AnalogDisplay = 3;
     uint32_t display = 0, statistics = 1, automatic = 1, range = 0, bar = 1; // bar: the 0-25 bar graph.
     // The Statistics display is offered only with the `statistics` setting off: with it on, Primary
     // already shows MIN/MAX/AVG.
@@ -65,10 +64,12 @@ struct MeterPreferences {
     static constexpr bool displayOffered(uint32_t display, bool statistics) {
         return display < Displays && !(statistics && display == StatisticsDisplay);
     }
-    uint32_t face = 0, palette = 0; // ui::MeterStyles: IBM/Mono/Segment, Dark/Amber/Paper.
+    uint32_t face = 0, palette = 0; // ui::MeterStyles: IBM/Mono/Segment/Nixie, Dark/Amber/Paper.
     // The function (MeterFunctions index) the manual `range` was confirmed in; MeterFunctionCount:
     // unknown (files before it) - such a manual range is not restored, Auto still is.
-    uint32_t rangeFunction = MeterFunctionCount;
+    static_assert(MeterFunctionCount < 256);
+    uint8_t rangeFunction = MeterFunctionCount;
+    bool highVoltageWarning = true;
     // Per-element overrides over palette and face (Measurement > Appearance); none: the base look.
     // The reading's font override, when set, is the reading's face; Default: `face`.
     MeterAppearance appearance;
@@ -94,14 +95,6 @@ struct MeterPreferences {
     // the mode and its parameters are kept: a cycle or a snapshot never outlives a restart.
     dmm::HoldSettings hold;
     dmm::TemperatureSettings temperature;
-    // Measurement > Voltage warning (GitHub #327): the sign over a dangerous voltage, and the reading's
-    // colour while it shows: a named colour (ColorCatalog), or ColorValue::Inherit for the reading's own,
-    // the default (a colour alone says nothing under a custom look: the sign is the warning).
-    // Four bytes, in what was the tail padding of Preferences: its size stays.
-    static constexpr uint8_t DefaultWarningColor = ColorValue::Inherit;
-    dmm::VoltageWarning voltageWarning;
-    uint8_t voltageWarningColor = DefaultWarningColor;
-    static constexpr bool warningColorValid(uint8_t color) { return color < ColorCatalog::Swatches || color == ColorValue::Inherit; }
     bool analog() const { return display == AnalogDisplay; } // Which of the two orders shows.
     bool hybrid() const { return preset == HybridPreset; }
     // The look the DMM shows: Hybrid's constant, or the Custom look.
@@ -123,7 +116,7 @@ struct MeterPreferences {
     bool valid() const {
         return display < Displays && statistics <= 1 && bar <= 1 && automatic <= 1 && range < 8 && face < Faces && palette < Palettes && preset < Presets &&
                rangeFunction <= MeterFunctionCount && trendSpan < TrendSpans && appearance.valid() && digitalArrangement.valid() && analogArrangement.valid() &&
-               hold.valid() && temperature.valid() && log.valid() && voltageWarning.valid() && warningColorValid(voltageWarningColor);
+               hold.valid() && temperature.valid() && log.valid();
     }
 };
 } // namespace openosc

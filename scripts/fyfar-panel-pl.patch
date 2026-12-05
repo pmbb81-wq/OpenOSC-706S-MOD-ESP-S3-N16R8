@@ -1,0 +1,1467 @@
+diff --git a/scripts/check-dmm.mts b/scripts/check-dmm.mts
+index a68aab3..d1fa97a 100644
+--- a/scripts/check-dmm.mts
++++ b/scripts/check-dmm.mts
+@@ -5,7 +5,7 @@ import { sleep } from '../src/link.ts';
+ import { link, remote, runLoop, stopLoop } from '../src/io/core.ts';
+ import '../src/io/index.ts'; // the store → SCPI subscription, as in the app
+ import { dmmRec, liveReading, logMatches, setDmmFunc, setThermocouple, startDmmLog } from '../src/dmmlog.ts';
+-import { dmmLoop, flushDmm } from '../src/io/dmm.ts';
++import { dmmLive, dmmLoop, flushDmm } from '../src/io/dmm.ts';
+ import { useDev } from '../src/store.ts';
+ import { check, distinct, dmmCsv, dmmPrefix, fakePort, freshDmm, IDN, passed, recValues, until } from './fake-device.mts';
+ 
+@@ -28,9 +28,13 @@ const DMM_0_21_19 = [
+     if (c === 'FUNC2 FREQ') func2 = true;
+     return c === 'SYST:DMM:RES?' ? (seq === 2 ? { after: 3500, reply: res() } : res()) : cfg[c] ?? null;
+   });
+-  startDmmLog();
+   await link.open(dev.port);
+   runLoop('dmm', dmmLoop);
++  await until(() => dmmLive.valid > 0, 'trend receives a reading before logging');
++  assert.equal(dmmLive.v(dmmLive.length - 1), 1.234);
++  assert.equal(dmmRec.length, 0, 'the live trend does not create a recording');
++  check(2);
++  startDmmLog();
+   for (const end = performance.now() + 9000; (useDev.getState().reading?.seq ?? 0) < 6 && performance.now() < end;) await sleep(100);
+   await stopLoop();
+   await link.close();
+@@ -392,7 +396,7 @@ const DMM_0_21_19 = [
+     const c = meter(sent);
+     if (c.startsWith('RANGe ')) ranging = true;
+     if (c === 'SYST:ERR?' && ranging) { ranging = false; return { after: 6000, reply: '0,"No error"' }; }
+-    return c === 'SYST:ERR?' ? '0,"No error"' : c === 'FUNC?' ? '"RES"' : c.includes('?') ? '0' : null;
++    return c === 'SYST:ERR?' ? '0,"No error"' : c === 'FUNC?' ? '"RES"' : c === 'RANGe?' ? '3' : c.includes('?') ? '0' : null;
+   });
+   await link.open(dev.port);
+   const v = { ...useDev.getState().dmm, func: 'RES' as const, auto: true, range: 0 };
+@@ -400,8 +404,10 @@ const DMM_0_21_19 = [
+   await flushDmm(v, { ...v, auto: false, range: 2 });
+   assert.ok(performance.now() - t0 > 5500 && useDev.getState().error === null, 'a 6 s range change is waited for, not a timeout');
+   assert.equal(await link.q('FUNC?'), '"RES"', 'the next query still pairs with its reply');
+-  assert.deepEqual([bare, dev.written.filter((c) => /^DMM:(AUTO|RANG)/.test(c))], [['FUNC?'], ['DMM:AUTO OFF', 'DMM:RANGe 3']], 'the panel\'s range change goes out as DMM:AUTO, DMM:RANGe (the bare FUNC? is this check\'s own)');
+-  check(3);
++  assert.deepEqual([bare, dev.written.filter((c) => /^DMM:(AUTO|RANG)/.test(c))], [['FUNC?'], ['DMM:RANGe 3', 'DMM:AUTO?', 'DMM:RANGe?']], 'RANGe enters manual mode directly and the panel reads it back');
++  assert.equal(useDev.getState().dmm.range, 2);
++  assert.equal(useDev.getState().dmm.auto, false);
++  check(5);
+   await link.close();
+ }
+ 
+@@ -428,4 +434,34 @@ const DMM_0_21_19 = [
+   await freshDmm();
+ }
+ 
++{
++  let seq = 0, id = 14, name = '"VOLT AC VFC"';
++  const fixed: Record<string, string> = {
++    'SYST:DMM:VFC?': '1', 'SYST:DMM:RANG:LIST?': '1,6.6', 'AUTO?': '1',
++    'SYST:DMM:TEMP:TYPE?': 'K', 'SYST:ERR?': '0,"No error"',
++  };
++  const dev = fakePort((sent) => {
++    const c = sent.replace(/^DMM:/, '');
++    if (c === 'CONF:VOLT:VFC') { id = 14; name = '"VOLT AC VFC"'; }
++    if (c === 'CONF:VOLT:DC') { id = 0; name = '"VOLT"'; }
++    if (c === 'FUNC?') return name;
++    if (c === 'SYST:DMM:RES?') return `${id},1.2,0,NAN,0,1,1,0,0,${++seq},0`;
++    return fixed[c] ?? (c.endsWith('?') ? '0' : null);
++  });
++  useDev.setState({ model: 'ZT706S', idn: { model: 'XDM1041', serial: 'T', fw: '0.23.0' }, link: 'connected' });
++  await link.open(dev.port);
++  runLoop('dmm', dmmLoop);
++  await until(() => useDev.getState().reading?.func === 'VFC', 'panel follows VFC selected on the meter', 4000);
++  assert.equal(useDev.getState().dmm.func, 'VFC');
++  assert.equal(useDev.getState().vfcAvailable, true);
++  await stopLoop();
++  const vfc = useDev.getState().dmm;
++  await flushDmm(vfc, { ...vfc, func: 'VDC' });
++  await flushDmm({ ...vfc, func: 'VAC' }, vfc);
++  assert.ok(dev.written.includes('DMM:CONF:VOLT:DC') && dev.written.includes('DMM:CONF:VOLT:VFC'));
++  await link.close();
++  check(3);
++  await freshDmm();
++}
++
+ passed('check-dmm');
+diff --git a/scripts/check-link.mts b/scripts/check-link.mts
+index 1bb0d13..2f2ed68 100644
+--- a/scripts/check-link.mts
++++ b/scripts/check-link.mts
+@@ -697,6 +697,7 @@ function parDevice(ports: SerialPort[], m: Par): ReturnType<typeof fakePort> {
+     if (c === '*IDN?') return `OpenOSC,${m.profile},TEST0001,${m.fw}`;
+     if (c === 'SYST:PAR?') return m.par ? '1' : '0';
+     if (c === 'SYST:PAR OFF') { m.par = false; if (m.screen !== m.profile) restart(); return null; }
++    if (c === 'SYST:MODE GEN') return null; // Generator keeps the measurement profile.
+     if (c.startsWith('SYST:MODE ')) {
+       m.screen = c.endsWith('DMM') ? 'XDM1041' : 'DS1052';
+       if (!m.par && m.screen !== m.profile) restart();
+@@ -739,6 +740,7 @@ function parMeter(c: string, m: Par): Answer {
+   // A log ends when the multimeter's readings stop (Scope), not on Generator, as with a profile switch.
+   startDmmLog();
+   await setMode('gen');
++  assert.ok(a.sent.includes('SYST:MODE GEN') && a.drops === 0, 'Generator selects its screen without reconnecting');
+   assert.equal(useDev.getState().logging, true, 'PAR: Generator keeps the log');
+   await setMode('dmm');
+   a.sent.length = 0;
+diff --git a/src/App.tsx b/src/App.tsx
+index 65fbd60..89f69d7 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -1,3 +1,4 @@
++import { language, selectLanguage, t } from './language';
+ import { clsx } from 'clsx';
+ import {
+   Activity, AudioWaveform, Camera, ChartSpline, Check, Download, Gauge, Info, Loader2, Lock, LockOpen, LogOut,
+@@ -19,8 +20,8 @@ import { Generator } from './views/Generator';
+ import { Bode } from './views/Bode';
+ 
+ const TABS: { id: Mode; label: string; icon: React.ReactNode }[] = [
+-  { id: 'dmm', label: 'Multimeter', icon: <Gauge size={15} /> },
+-  { id: 'scope', label: 'Oscilloscope', icon: <Activity size={15} /> },
++  { id: 'dmm', label: t("Multimeter"), icon: <Gauge size={15} /> },
++  { id: 'scope', label: t("Oscilloscope"), icon: <Activity size={15} /> },
+   { id: 'gen', label: 'Generator', icon: <AudioWaveform size={15} /> },
+   { id: 'bode', label: 'Bode', icon: <ChartSpline size={15} /> },
+ ];
+@@ -71,7 +72,7 @@ function Header() {
+         <span>OpenOSC Panel</span>
+       </div>
+ 
+-      <nav className="flex rounded-lg border border-border bg-canvas p-0.5" aria-label="Instrument">
++      <nav className="flex rounded-lg border border-border bg-canvas p-0.5" aria-label={t("Instrument")}>
+         {TABS.map((t) => (
+           <button
+             key={t.id}
+@@ -93,36 +94,36 @@ function Header() {
+       <RecButton />
+ 
+       {gen.out && mode !== 'gen' && (
+-        <button onClick={() => void io.setMode('gen')} className="flex items-center gap-1.5 rounded border border-success/40 px-2 py-0.5 font-mono text-xs text-success" title="Generator output is on">
++        <button onClick={() => void io.setMode('gen')} className="flex items-center gap-1.5 rounded border border-success/40 px-2 py-0.5 font-mono text-xs text-success" title={t("Generator output is on")}>
+           <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success" />
+           GEN {SHAPES.find((s) => s.id === gen.shape)!.label} {fmtHz(gen.freq, true)}
+         </button>
+       )}
+ 
+       <div className="ml-auto flex items-center gap-2">
+-        <span className="flex items-center gap-1.5 rounded border border-amber/40 px-2 py-0.5 text-xs font-medium text-amber" title="USB ground is tied to probe ground. Never measure mains while tethered.">
+-          <ShieldAlert size={13} /> <span className="whitespace-nowrap max-sm:hidden">Not isolated</span>
++        <span className="flex items-center gap-1.5 rounded border border-amber/40 px-2 py-0.5 text-xs font-medium text-amber" title={t("USB ground is tied to probe ground. Never measure mains while tethered.")}>
++          <ShieldAlert size={13} /> <span className="whitespace-nowrap max-sm:hidden">{t("Not isolated")}</span>
+         </span>
+         <span className="flex items-center gap-1.5 text-xs">
+           <span className={clsx('h-2 w-2 rounded-full', link === 'connected' ? 'bg-success' : 'animate-pulse bg-amber')} />
+-          <span className={link === 'connected' ? 'text-success' : 'text-amber'}>{link === 'connected' ? 'Connected' : 'Re-enumerating…'}</span>
++          <span className={link === 'connected' ? 'text-success' : 'text-amber'}>{link === 'connected' ? t("Connected") : t("Re-enumerating…")}</span>
+           <span className="text-muted max-md:hidden" title={idn ? `Serial ${idn.serial}` : undefined}>{model} · OpenOSC {idn?.fw ?? '?'} · {profile}</span>
+         </span>
+         <Btn active={remote} tone={remote ? 'amber' : 'neutral'} onClick={() => void io.setRemote(!remote)} title="SYST:REM — lock the device keys">
+-          {remote ? <Lock size={13} /> : <LockOpen size={13} />} {remote ? 'Remote' : 'Local'}
++          {remote ? <Lock size={13} /> : <LockOpen size={13} />} {remote ? t("Remote") : t("Local")}
+         </Btn>
+-        <Btn onClick={() => set({ shot: true })} title="Device screenshot (DISP:DATA?)"><Camera size={14} /></Btn>
+-        <Btn active={con} onClick={() => set({ console: !con })} title="SCPI console"><SquareTerminal size={14} /></Btn>
++        <Btn onClick={() => set({ shot: true })} title={t("Device screenshot (DISP:DATA?)")}><Camera size={14} /></Btn>
++        <Btn active={con} onClick={() => set({ console: !con })} title={t("SCPI console")}><SquareTerminal size={14} /></Btn>
+         <ThemePicker />
+         <div className="relative">
+-          <Btn onClick={() => setMenu(!menu)} title="More"><MoreVertical size={14} /></Btn>
++          <Btn onClick={() => setMenu(!menu)} title={t("More")}><MoreVertical size={14} /></Btn>
+           {menu && (
+             <div className="absolute right-0 top-full z-20 mt-1 w-60 rounded-md border border-border bg-panel p-1 text-sm shadow-xl" onMouseLeave={() => setMenu(false)}>
+-              <MenuItem icon={<Info size={14} />} label="Device info & diagnostics" onClick={item(() => void io.deviceInfo())} />
++              <MenuItem icon={<Info size={14} />} label={t("Device info & diagnostics")} onClick={item(() => void io.deviceInfo())} />
+               {fwHas(idn?.fw, 'desktop')
+-                ? <MenuItem icon={<FolderOpen size={14} />} label="Files (screenshots, logs…)" disabled={lease !== null} onClick={item(() => void io.openFiles())} />
++                ? <MenuItem icon={<FolderOpen size={14} />} label={t("Files (screenshots, logs…)")} disabled={lease !== null} onClick={item(() => void io.openFiles())} />
+                 : <MenuItem icon={<FolderOpen size={14} />} label={`Files: needs firmware ${FW.desktop}`} disabled />}
+-              <MenuItem icon={<LogOut size={14} />} label="Disconnect" danger onClick={item(() => void io.disconnect())} />
++              <MenuItem icon={<LogOut size={14} />} label={t("Disconnect")} danger onClick={item(() => void io.disconnect())} />
+             </div>
+           )}
+         </div>
+@@ -134,10 +135,10 @@ function Header() {
+ // A native popover: closes on Escape or a click outside. It stays open on a pick, to compare themes.
+ function ThemePicker() {
+   const choice = useDev((s) => s.themeChoice);
+-  const items = [{ id: 'system', label: 'System', kind: 'auto' } as const, ...THEMES];
++  const items = [{ id: 'system', label: t("System"), kind: 'auto' } as const, ...THEMES];
+   return (
+     <>
+-      <Btn popoverTarget="theme-menu" title="Theme" className="[anchor-name:--theme]"><Palette size={14} /></Btn>
++      <Btn popoverTarget="theme-menu" title={t("Theme")} className="[anchor-name:--theme]"><Palette size={14} /></Btn>
+       <div id="theme-menu" popover="auto" className="inset-auto mt-1 mr-0 w-56 rounded-md border border-border bg-panel p-1 text-sm font-normal text-fg shadow-xl [position-anchor:--theme] [position-area:bottom_span-left]">
+         {items.map((t) => (
+           <button key={t.id} onClick={() => setTheme(t.id)} aria-pressed={t.id === choice} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-surface">
+@@ -266,11 +267,19 @@ function ConnectScreen() {
+       <div className="w-full max-w-lg space-y-4">
+         <div className="flex items-center gap-2 text-lg font-semibold">
+           <Activity size={22} className="text-accent" /> OpenOSC Panel
+-          <div className="-my-0.5 ml-auto flex"><ThemePicker /></div>
++          <div className="-my-0.5 ml-auto flex items-center gap-2">
++            <select aria-label={language === 'pl' ? 'Język' : 'Language'} lang={language}
++              className="rounded border border-border bg-panel px-2 py-1 text-sm" value={language}
++              disabled={link === 'connecting'} onChange={(event) => selectLanguage(event.target.value)}>
++              <option value="pl" lang="pl">Polski</option>
++              <option value="en" lang="en">English</option>
++            </select>
++            <ThemePicker />
++          </div>
+         </div>
+         <div className="rounded-lg border border-border bg-panel p-5">
+-          <h1 className="text-xl font-semibold">Connect your ZT703S or ZT706S</h1>
+-          <p className="mt-1 text-sm text-muted">Multimeter, oscilloscope, generator and Bode analysis in the browser. No drivers.</p>
++          <h1 className="text-xl font-semibold">{t("Connect your ZT703S or ZT706S")}</h1>
++          <p className="mt-1 text-sm text-muted">{t("Multimeter, oscilloscope, generator and Bode analysis in the browser. No drivers.")}</p>
+           {links.length > 1 && kind && (
+             <Seg
+               className="mt-4"
+@@ -291,7 +300,7 @@ function ConnectScreen() {
+           )}
+           {kind && Icon && (
+             <Btn tone="accent" className="mt-5 w-full py-2.5 text-sm" onClick={() => void io.connect(kind)} disabled={link === 'connecting'}>
+-              {link === 'connecting' ? <><Loader2 size={15} className="animate-spin" /> Connecting…</> : <><Icon size={15} /> Connect over {LINK_LABEL[kind]}</>}
++              {link === 'connecting' ? <><Loader2 size={15} className="animate-spin" /> {t("Connecting…")}</> : <><Icon size={15} /> {t('Connect over')} {LINK_LABEL[kind]}</>}
+             </Btn>
+           )}
+           {!links.length && (
+@@ -310,8 +319,8 @@ function Checklist({ kind }: { kind: LinkKind }) {
+   const items = kind === 'usb'
+     ? [<>USB enabled: <span className="text-muted">Settings → Files &amp; USB</span></>, <>Performance profile 200/100 (USB is off in faster profiles)</>]
+     : kind === 'wifi'
+-      ? [<>Wireless Module with <b>Wi-Fi SCPI</b> on: <span className="text-muted">Settings → Wireless Module</span></>, <>One wireless client at a time; USB takes priority</>]
+-      : [<>Wireless Module with <b>Bluetooth LE</b> on: <span className="text-muted">Settings → Wireless Module</span></>, <>Pair with the PIN the meter shows</>];
++      ? [<>Wireless Module with <b>Wi-Fi SCPI</b> on: <span className="text-muted">Settings → Wireless Module</span></>, <>{t("One wireless client at a time; USB takes priority")}</>]
++      : [<>Wireless Module with <b>Bluetooth LE</b> on: <span className="text-muted">Settings → Wireless Module</span></>, <>{t("Pair with the PIN the meter shows")}</>];
+   return (
+     <ul className="mt-4 space-y-2 text-sm">
+       {[<>OpenOSC firmware {FW.min} or newer</>, ...items].map((item, i) => (
+@@ -398,7 +407,7 @@ function ScreenshotDialog() {
+       <div className="rounded-lg border border-border bg-panel p-4" onClick={(e) => e.stopPropagation()}>
+         <div className="mb-3 flex items-center justify-between">
+           <h2 className="text-sm font-semibold">Device screenshot <span className="font-normal text-muted">{size}{ms ? ` · ${ms} ms` : ''}</span></h2>
+-          <button aria-label="Close" onClick={close} className="text-muted hover:text-fg"><X size={16} /></button>
++          <button aria-label={t("Close")} onClick={close} className="text-muted hover:text-fg"><X size={16} /></button>
+         </div>
+         {/* Black behind the device screen in every theme; while loading, the spinner needs the theme's plot colour. */}
+         <div className={clsx('flex aspect-4/3 w-160 max-w-full items-center justify-center rounded border border-border', url ? 'bg-black' : 'bg-plot')}>
+@@ -430,8 +439,8 @@ function FwDialog() {
+         </p>
+         <p className="mt-2 text-sm text-muted">Update the meter's firmware for reliable use.</p>
+         <div className="mt-4 flex justify-end gap-2">
+-          <Btn onClick={() => io.answerFw(false)}>Disconnect</Btn>
+-          <Btn tone="accent" onClick={() => io.answerFw(true)}>Connect anyway</Btn>
++          <Btn onClick={() => io.answerFw(false)}>{t("Disconnect")}</Btn>
++          <Btn tone="accent" onClick={() => io.answerFw(true)}>{t("Connect anyway")}</Btn>
+         </div>
+       </div>
+     </div>
+diff --git a/src/device.ts b/src/device.ts
+index 368f44a..e4301b6 100644
+--- a/src/device.ts
++++ b/src/device.ts
+@@ -113,7 +113,7 @@ export function fwAtLeast(fw: string | undefined, min: string): boolean {
+ // v022: everything 0.22 adds that the panel sends or formats differently (grouped ACQ:STAT?/ACQ:SETT?,
+ // probes 20/200, SYST:DMM:TEMP:TYPE, per-value R/C prefix). One level, not one gate per pre-release:
+ // 0.22.0-0.22.11 count as 0.21. Values only newer firmware reports (VID, CNT?) need no gate.
+-export const FW = { min: '0.21.4', dacCap: '0.21.8', desktop: '0.21.9', qualTrig: '0.21.19', v022: '0.22.12' } as const;
++export const FW = { min: '0.21.4', dacCap: '0.21.8', desktop: '0.21.9', qualTrig: '0.21.19', v022: '0.22.12', vfc: '0.23.0' } as const;
+ type FwFeature = keyof typeof FW;
+ // Below the minimum or unreadable: no gated feature at all.
+ export const fwHas = (fw: string | undefined, f: FwFeature) => fwAtLeast(fw, FW.min) && fwAtLeast(fw, FW[f]);
+@@ -206,7 +206,7 @@ export function bodeSweepPlan(b: { start: number; stop: number; custom: boolean;
+ }
+ 
+ export type DmmFunc =
+-  | 'VDC' | 'VAC' | 'MVDC' | 'MVAC' | 'ADC' | 'AAC' | 'MADC' | 'MAAC'
++  | 'VDC' | 'VAC' | 'VFC' | 'MVDC' | 'MVAC' | 'ADC' | 'AAC' | 'MADC' | 'MAAC'
+   | 'RES' | 'CONT' | 'DIOD' | 'CAP' | 'TEMP';
+ 
+ // Ranges come from the device (SYST:DMM:RANG:LIST?). `dp`: a function it lists none for shows one
+@@ -214,6 +214,7 @@ export type DmmFunc =
+ export const DMM_FUNCS: { id: DmmFunc; label: string; short: string; base: string; dp?: number }[] = [
+   { id: 'VDC', label: 'DC Voltage', short: 'V⎓', base: 'V' },
+   { id: 'VAC', label: 'AC Voltage', short: 'V~', base: 'V' },
++  { id: 'VFC', label: 'AC V.F.C.', short: 'V~', base: 'V' },
+   { id: 'MVDC', label: 'DC Millivolts', short: 'mV⎓', base: 'V' },
+   { id: 'MVAC', label: 'AC Millivolts', short: 'mV~', base: 'V' },
+   { id: 'ADC', label: 'DC Current', short: 'A⎓', base: 'A' },
+@@ -238,7 +239,7 @@ export const vdiv = (c: { vdivMv: number; probe: number }) => (c.vdivMv * c.prob
+ const HAZARD = { VDC: { v: 60, text: '60 V DC' }, VAC: { v: 30, text: '30 V AC rms' } } as const;
+ 
+ export function hazard(func: DmmFunc, v: number | null, over: boolean, topRange: boolean): string | null {
+-  const h = func === 'VDC' || func === 'VAC' ? HAZARD[func] : null;
++  const h = func === 'VDC' ? HAZARD.VDC : func === 'VAC' || func === 'VFC' ? HAZARD.VAC : null;
+   if (!h) return null;
+   const above = over ? topRange : v !== null && Math.abs(v) > h.v;
+   return above ? `Hazardous voltage: above ${h.text}` : null;
+diff --git a/src/io/dmm.ts b/src/io/dmm.ts
+index 8e45cd0..c017115 100644
+--- a/src/io/dmm.ts
++++ b/src/io/dmm.ts
+@@ -1,5 +1,6 @@
+ // Multimeter: config read/write, reading poll loop and parsing. The logging rules are in ../dmmlog.
+ import { fwHas, HOLD_MODES, LINK_LABEL, type DmmFunc } from '../device';
++import { Recording } from '../recording';
+ import { dmmCsvParts, dmmRec, logReading, measuredAs, nativeTc, recChanged, shownFunc } from '../dmmlog';
+ import { emptyStats } from '../dsp';
+ import { sleep } from '../link';
+@@ -10,7 +11,7 @@ import { alive, ctl, download, get, lastSent, link, now, num, on, onOff, remote,
+ type Dmm = State['dmm'];
+ 
+ const CONF: Record<DmmFunc, string> = {
+-  VDC: 'CONF:VOLT:DC', VAC: 'CONF:VOLT:AC', MVDC: 'CONF:MVOL:DC', MVAC: 'CONF:MVOL:AC',
++  VDC: 'CONF:VOLT:DC', VAC: 'CONF:VOLT:AC', VFC: 'CONF:VOLT:VFC', MVDC: 'CONF:MVOL:DC', MVAC: 'CONF:MVOL:AC',
+   ADC: 'CONF:CURR:DC', AAC: 'CONF:CURR:AC', MADC: 'CONF:MCUR:DC', MAAC: 'CONF:MCUR:AC',
+   RES: 'CONF:RES', CONT: 'CONF:CONT', DIOD: 'CONF:DIOD', CAP: 'CONF:CAP', TEMP: 'CONF:TEMP',
+ };
+@@ -20,8 +21,9 @@ const CONF: Record<DmmFunc, string> = {
+ export function dmmDiff(a: Dmm, b: Dmm, v022 = false): string[] {
+   const c = typeCmd(a, b, v022);
+   if (a.func !== b.func) return [...c, CONF[b.func]]; // a function change resets range/hold/rel on the device
+-  if (a.auto !== b.auto) c.push(`AUTO ${onOff(b.auto)}`);
+-  if (!b.auto && (a.range !== b.range || a.auto !== b.auto)) c.push(`RANGe ${b.range + 1}`);
++  // Current OpenOSC enters manual mode in RANGe and waits for the selected range's packet.
++  if (a.auto !== b.auto && (b.auto || !v022)) c.push(`AUTO ${onOff(b.auto)}`);
++  if (!b.auto && (a.range !== b.range || a.auto)) c.push(`RANGe ${b.range + 1}`);
+   if (a.holdMode !== b.holdMode) c.push(`SYST:DMM:HOLD:MODE ${b.holdMode}`);
+   if (a.hold !== b.hold) c.push(`SYST:DMM:HOLD ${onOff(b.hold)}`);
+   if (a.rel !== b.rel) c.push(`SYST:DMM:REL ${onOff(b.rel)}`);
+@@ -38,8 +40,11 @@ const toMeter = (lines: string[]) => (fwHas(get().idn?.fw, 'v022') ? lines.map((
+ 
+ const typeCmd = (a: Dmm, b: Dmm, v022: boolean) => (v022 && a.tcType !== b.tcType ? [`SYST:DMM:TEMP:TYPE ${b.tcType ?? 'K'}`] : []);
+ 
+-// dmm::Function, field 0 of SYST:DMM:RES?, in the firmware's order. 13 (Unknown) is none of these.
+-const BY_ID: DmmFunc[] = ['VDC', 'VAC', 'RES', 'CONT', 'DIOD', 'CAP', 'ADC', 'AAC', 'MVDC', 'MVAC', 'MADC', 'MAAC', 'TEMP'];
++// dmm::Function, field 0 of SYST:DMM:RES?, in the firmware's order.
++const BY_ID: Partial<Record<number, DmmFunc>> = {
++  0: 'VDC', 1: 'VAC', 2: 'RES', 3: 'CONT', 4: 'DIOD', 5: 'CAP', 6: 'ADC', 7: 'AAC',
++  8: 'MVDC', 9: 'MVAC', 10: 'MADC', 11: 'MAAC', 12: 'TEMP', 14: 'VFC',
++};
+ 
+ let discardNext = false;
+ let confBusy = false; // our CONF is out: the meter answers the old function until it settles
+@@ -50,16 +55,21 @@ const UNIT_Q = 'SYST:DMM:TEMP:UNIT?';
+ const TYPE_Q = 'SYST:DMM:TEMP:TYPE?'; // 0.22 level only
+ 
+ export async function flushDmm(a: Dmm, b: Dmm) {
+-  const c = dmmDiff(a, b, fwHas(get().idn?.fw, 'v022'));
++  const v022 = fwHas(get().idn?.fw, 'v022');
++  const c = dmmDiff(a, b, v022);
+   if (!c.length) return;
+   // CONF changes the function, SYST:DMM:TEMP:TYPE (0.22 level) what TEMP converts: either way the reading
+   // in flight is of the old one.
+   const conf = c.some((x) => /^(CONF:|SYST:DMM:TEMP:TYPE )/.test(x));
+-  confBusy = conf;
++  const rangeChange = c.some((cmd) => /^(AUTO|RANGe) /.test(cmd));
++  confBusy = conf || (v022 && rangeChange);
+   // CONF waits for the meter chip, up to 8 s. From 0.22.10 a range or AUTO change holds the next reply
+   // until done too (SCPI_DESKTOP.md); harmless earlier, where the reply comes at once.
+-  const slow = conf || c.some((x) => /^(AUTO|RANGe) /.test(x));
+-  const err = await ctl(toMeter(c), slow ? 12000 : 3000).finally(() => { confBusy = false; });
++  const err = await ctl(toMeter(c), conf || rangeChange ? 12000 : 3000)
++    .then(async (error) => {
++      if (v022 && rangeChange) await readRange().catch(() => {});
++      return error;
++    }).finally(() => { confBusy = false; });
+   if (!conf) return;
+   // Only an accepted CONF changes the function: a refused one leaves the old readings valid. Set after
+   // the reply, so a RES? already in flight can't consume discardNext (Link answers batches in order).
+@@ -70,11 +80,21 @@ export async function flushDmm(a: Dmm, b: Dmm) {
+   await readDmmCfg(true).catch(() => {}); // the loop's FUNC? poll catches up
+ }
+ 
++async function readRange() {
++  const [auto, range] = await link.texts(toMeter(['AUTO?', 'RANGe?', '*CLS']));
++  if (unsent()) return;
++  remote('dmm', {
++    ...(auto === '0' || auto === '1' ? { auto: on(auto) } : {}),
++    ...(+range > 0 ? { range: +range - 1 } : {}),
++  }, true);
++}
++
+ function funcFromDevice(s: string, ranges: number[]): DmmFunc | null {
+   const f = s.replace(/"/g, '').trim().toUpperCase();
+   const small = ranges.length > 0 && Math.max(...ranges) < 1; // mV / mA report as VOLT / CURR
+   const map: Record<string, DmmFunc> = {
+     VOLT: small ? 'MVDC' : 'VDC', 'VOLT AC': small ? 'MVAC' : 'VAC',
++    'VOLT AC VFC': 'VFC',
+     CURR: small ? 'MADC' : 'ADC', 'CURR AC': small ? 'MAAC' : 'AAC',
+     RES: 'RES', CONT: 'CONT', DIOD: 'DIOD', CAP: 'CAP', TEMP: 'TEMP',
+   };
+@@ -85,14 +105,18 @@ async function readDmmCfg(force = false) {
+   // FUNC2 FREQ: SYST:DMM:RES? reports the secondary (AC Hz) only after it; the flag is off at boot.
+   // *CLS: CJUN? queues -230 when no junction is stored; don't leave it for the console to report.
+   const v022 = fwHas(get().idn?.fw, 'v022');
+-  const [func, list, auto, hold, rel, hmode, cjun, unit, type] = await link.texts(toMeter(['FUNC2 FREQ', 'FUNC?', 'SYST:DMM:RANG:LIST?', 'AUTO?', 'SYST:DMM:HOLD?', 'SYST:DMM:REL?', 'SYST:DMM:HOLD:MODE?', 'SYST:DMM:TEMP:CJUN?', UNIT_Q, ...(v022 ? [TYPE_Q] : []), '*CLS']));
++  const checkVfc = get().model === 'ZT706S' && fwHas(get().idn?.fw, 'vfc');
++  const [func, list, auto, hold, rel, hmode, cjun, unit, type, vfc] = await link.texts(toMeter([
++    'FUNC2 FREQ', 'FUNC?', 'SYST:DMM:RANG:LIST?', 'AUTO?', 'SYST:DMM:HOLD?', 'SYST:DMM:REL?', 'SYST:DMM:HOLD:MODE?',
++    'SYST:DMM:TEMP:CJUN?', UNIT_Q, ...(v022 ? [TYPE_Q] : []), ...(checkVfc ? ['SYST:DMM:VFC?'] : []), '*CLS',
++  ]));
+   const ranges = list.split(',').slice(1).map(Number).filter(Number.isFinite);
+   const f = funcFromDevice(func, ranges);
+   const fahrenheit = unit === 'F';
+   const temp = f !== null && measuredAs(f, get().tc, v022).func === 'TEMP';
+   if ((func !== lastFunc && lastFunc) || (temp && fahrenheit !== get().fahrenheit)) clearReading();
+   lastFunc = func;
+-  set({ ranges, fahrenheit });
++  set({ ranges, fahrenheit, vfcAvailable: on(vfc ?? '') || f === 'VFC' });
+   // The meter still answers its old function while our CONF settles or a newer edit waits to be sent:
+   // applying it would undo that edit (and its thermocouple type) before it reaches the meter.
+   if (confBusy || unsent()) return;
+@@ -157,7 +181,7 @@ async function poll(p: Poll): Promise<boolean> {
+     if (type && typeMoved(replies.at(-1))) { lastSeq = +f[9]; await readDmmCfg(true); }
+     else if (+f[9] !== lastSeq) await take(p, f);
+     // Range index is 1-based, 0 = unknown (scpi/meter.cpp): keep the last known one then.
+-    remote('dmm', { ...(f[6] !== '-1' ? { auto: f[6] === '1' } : {}), ...(+f[5] > 0 ? { range: +f[5] - 1 } : {}), hold: f[7] === '1', rel: f[8] === '1' });
++    if (!confBusy) remote('dmm', { ...(f[6] !== '-1' ? { auto: f[6] === '1' } : {}), ...(+f[5] > 0 ? { range: +f[5] - 1 } : {}), hold: f[7] === '1', rel: f[8] === '1' });
+   }
+   if (now() > p.cfgDue) {
+     p.cfgDue = now() + 1500;
+@@ -197,7 +221,8 @@ type Reading = NonNullable<State['reading']>;
+ 
+ // One SYST:DMM:RES? reply in the shown unit.
+ function readingOf(f: string[], s: Pick<State, 'fahrenheit' | 'tc' | 'tcCj' | 'idn'>): Reading {
+-  return { ...valueOf(f, s), ...(BY_ID[+f[0]] ? measuredAs(BY_ID[+f[0]], s.tc, nativeTc(s)) : {}) };
++  const func = BY_ID[+f[0]];
++  return { ...valueOf(f, s), ...(func ? measuredAs(func, s.tc, nativeTc(s)) : {}) };
+ }
+ 
+ function valueOf(f: string[], s: Pick<State, 'fahrenheit' | 'tc' | 'tcCj' | 'idn'>): Reading {
+@@ -221,14 +246,32 @@ function tcReading(tc: TcType, raw: number, over: boolean, blank: boolean, f: st
+   return { v: shown, over: over || (!blank && !rel && c === null), blank: blank || rel, sec: over || blank ? null : raw, seq: +f[9] };
+ }
+ 
++const dmmLiveKey = (reading: Reading, session: number, fahrenheit: boolean, relative: boolean) =>
++  [session, reading.func, reading.tc, reading.func === "TEMP" && fahrenheit, relative].join("/");
++
++export const dmmLive = new Recording();
++let liveKey = "";
++
+ function pushReading(f: string[]) {
+   const reading = readingOf(f, get());
++  const { fahrenheit } = get();
++  const key = dmmLiveKey(reading, link.opens, fahrenheit, f[8] === "1");
++  if (key !== liveKey) {
++    dmmLive.clear();
++    liveKey = key;
++  }
++  const now = Date.now() / 1000;
++  if (reading.v == null) dmmLive.gap(now);
++  else dmmLive.push(now, reading.v, false);
++  dmmLive.keepRecentChunks(4);
+   set({ reading });
+   // REL and HOLD readings are not the current: the charge skips them, as the meter's does.
+-  if (BY_ID[+f[0]]) logReading(BY_ID[+f[0]], reading.v, +f[5], f[7] !== '1' && f[8] !== '1');
++  const func = BY_ID[+f[0]];
++  if (func) logReading(func, reading.v, +f[5], f[7] !== '1' && f[8] !== '1');
+ }
+ 
+ function clearReading() {
++  dmmLive.clear();
+   set({ reading: null, junctionNeeded: false });
+ }
+ 
+diff --git a/src/io/index.ts b/src/io/index.ts
+index 69b4875..c794bba 100644
+--- a/src/io/index.ts
++++ b/src/io/index.ts
+@@ -368,12 +368,22 @@ async function followProfile(idn: string) {
+ 
+ export async function setMode(m: Mode) {
+   if (get().link === 'switching' || get().link === 'reconnecting' || get().lease) return;
++  const previous = get().mode;
+   set({ mode: m });
+   const id = await stopLoop(); // the scope loop releases its held frame on exit
+   await filesIdle(); // right after Files was closed, a listing may still page
+   if (get().link !== 'connected' || !current(id)) return;
+   const want = PROFILE_OF[m];
+-  if (want) await toProfile(want);
++  if (m === 'gen') {
++    // The generator has no SCPI profile of its own. Switch the screen and keep the active profile.
++    const error = await ctl(['SYST:MODE GEN']);
++    if (!current(id)) return;
++    if (error) {
++      set({ mode: previous });
++      startLoop();
++      return;
++    }
++  } else if (want) await toProfile(want, previous === 'gen');
+   // A parallel switch never leaves `connected`, which ends a DMM log on a profile switch: end it here.
+   if (get().par && m !== 'dmm' && m !== 'gen') stopDmmLog();
+   if (current(id) && get().link === 'connected') {
+@@ -384,10 +394,11 @@ export async function setMode(m: Mode) {
+ 
+ // SYST:PAR (0.22.10, SCPI only, never set by the panel): the session serves both profiles and SYST:MODE
+ // changes only the screen, no re-enumeration. Read just before a switch that would need the other profile.
+-async function toProfile(want: Profile) {
++async function toProfile(want: Profile, restoreScreen = false) {
+   if (fwHas(get().idn?.fw, 'v022') && want !== get().profile) set({ par: on(await link.q('SYST:PAR?').catch(() => '0')) });
+   if (get().par) await ctl([`SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`]);
+   else if (want !== get().profile) await switchProfile(want);
++  else if (restoreScreen) await ctl([`SYST:MODE ${want === 'DS1052' ? 'SCOPe' : 'DMM'}`]);
+ }
+ 
+ // One loop at a time, chosen by mode + profile; the generator view runs one only for a DMM log or an
+diff --git a/src/language.ts b/src/language.ts
+new file mode 100644
+index 0000000..48aeb58
+--- /dev/null
++++ b/src/language.ts
+@@ -0,0 +1,110 @@
++const polish: Readonly<Record<string, string>> = {
++  "Digital": "Cyfrowy",
++  "Analog": "Analogowy",
++  "Manual": "RĘCZNY",
++  "No data": "Brak danych",
++  "Hardware range": "Zakres miernika",
++  "Live": "Na żywo",
++  "Recording": "Zapis",
++  "Waiting for readings": "Oczekiwanie na odczyt",
++  "Distribution": "Rozkład",
++  "DC Voltage": "Napięcie DC",
++  "AC Voltage": "Napięcie AC",
++  "DC Millivolts": "Napięcie DC (mV)",
++  "AC Millivolts": "Napięcie AC (mV)",
++  "DC Current": "Prąd DC",
++  "AC Current": "Prąd AC",
++  "DC Milliamps": "Prąd DC (mA)",
++  "AC Milliamps": "Prąd AC (mA)",
++  "Resistance": "Rezystancja",
++  "Continuity": "Ciągłość",
++  "Diode": "Dioda",
++  "Capacitance": "Pojemność",
++  "Temperature": "Temperatura",
++  "type": "typ",
++  "Amplitude": "Amplituda",
++  "Auto Y": "Automatyczna oś Y",
++  "Auto range": "Automatyczny zakres",
++  "Average": "Średnia",
++  "Charge": "Ładunek",
++  "Check the probes: move the red lead out of the A / mA jack.": "Sprawdź przewody. Wyjmij czerwony przewód z gniazda A / mA.",
++  "Clear data": "Wyczyść dane",
++  "Close": "Zamknij",
++  "Connect anyway": "Połącz mimo to",
++  "Connect over": "Połącz przez",
++  "Connect your ZT703S or ZT706S": "Połącz ZT703S lub ZT706S",
++  "Connected": "Połączono",
++  "Connecting…": "Łączenie…",
++  "Count": "Liczba odczytów",
++  "Device info & diagnostics": "Informacje i diagnostyka",
++  "Device screenshot (DISP:DATA?)": "Zrzut ekranu miernika (DISP:DATA?)",
++  "Discard": "Odrzuć",
++  "Disconnect": "Rozłącz",
++  "Duty cycle": "Wypełnienie",
++  "Files (screenshots, logs…)": "Pliki (zrzuty, rejestry…)",
++  "Frequency": "Częstotliwość",
++  "Function": "Funkcja",
++  "Generator output is on": "Wyjście generatora jest włączone",
++  "Hold & Relative": "Zatrzymanie i REL",
++  "Instrument": "Przyrząd",
++  "Junction °C": "Złącze °C",
++  "Level": "Poziom",
++  "Local": "Lokalnie",
++  "Logged rows": "Zapisane wiersze",
++  "Logging": "Rejestracja",
++  "Manual junction °C": "Ręczna temp. złącza °C",
++  "Maximum": "Maksimum",
++  "Measurements": "Pomiary",
++  "Minimum": "Minimum",
++  "More": "Więcej",
++  "Multimeter": "Multimetr",
++  "Multimeter, oscilloscope, generator and Bode analysis in the browser. No drivers.": "Multimetr, oscyloskop, generator i analiza Bodego w przeglądarce. Bez sterowników.",
++  "Not isolated": "Bez izolacji",
++  "Offset": "Przesunięcie",
++  "One wireless client at a time; USB takes priority": "Jedno połączenie bezprzewodowe naraz. USB ma pierwszeństwo.",
++  "Oscilloscope": "Oscyloskop",
++  "Output": "Wyjście",
++  "Pair with the PIN the meter shows": "Do parowania wpisz PIN wyświetlony na mierniku.",
++  "Peak to peak": "Rozstęp",
++  "Range": "Zakres",
++  "Re-enumerating…": "Ponowne wykrywanie…",
++  "Reload": "Odśwież stronę",
++  "Remote": "Zdalnie",
++  "Repeat (arm again after each stop)": "Powtarzaj po każdym zatrzymaniu",
++  "Reset": "Resetuj",
++  "Resolution": "Rozdzielczość",
++  "SCPI console": "Konsola SCPI",
++  "Samples": "Próbki",
++  "Saved": "Zapisano",
++  "Secondary": "Odczyt dodatkowy",
++  "Single": "Pojedynczy",
++  "Start": "Uruchom",
++  "Start when": "Rozpocznij, gdy",
++  "Statistics": "Statystyki",
++  "Std dev σ": "Odchylenie std. σ",
++  "Stop": "Zatrzymaj",
++  "Stop when": "Zatrzymaj, gdy",
++  "Sweep": "Przemiatanie",
++  "System": "Systemowy",
++  "The panel crashed": "Błąd panelu",
++  "Theme": "Motyw",
++  "Thermocouple": "Termopara",
++  "Trigger": "Wyzwalanie",
++  "USB ground is tied to probe ground. Never measure mains while tethered.": "Masa USB jest połączona z masą sond. Przy podłączonym USB nie mierz napięcia sieciowego.",
++  "Waveform": "Przebieg"
++};
++
++const saved = localStorage.getItem('openosc.language');
++export const language = saved === 'pl' || (saved !== 'en' && /^pl(?:-|$)/i.test(navigator.language)) ? 'pl' : 'en';
++document.documentElement.lang = language;
++
++export function t(english: string): string {
++  return language === 'pl' ? polish[english] ?? english : english;
++}
++
++export function selectLanguage(next: string) {
++  if ((next === 'pl' || next === 'en') && next !== language) {
++    localStorage.setItem('openosc.language', next);
++    location.reload();
++  }
++}
+diff --git a/src/main.tsx b/src/main.tsx
+index 657533c..0aca14f 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -1,3 +1,4 @@
++import { t } from './language';
+ import { Component, StrictMode, type ReactNode } from 'react';
+ import { createRoot } from 'react-dom/client';
+ import '@fontsource-variable/geist';
+@@ -18,10 +19,10 @@ class Crash extends Component<{ children: ReactNode }, { error: Error | null }>
+     return (
+       <div className="flex min-h-dvh items-center justify-center p-4">
+         <div className="w-full max-w-lg space-y-3 rounded-lg border border-danger/50 bg-panel p-5 text-sm">
+-          <h1 className="text-lg font-semibold">The panel crashed</h1>
++          <h1 className="text-lg font-semibold">{t("The panel crashed")}</h1>
+           <p className="text-muted">The device keeps its last settings: a running generator stays on. Reload to reconnect.</p>
+           <pre className="overflow-auto rounded bg-canvas p-2 font-mono text-xs text-danger">{error.message}</pre>
+-          <button onClick={() => location.reload()} className="rounded-md border border-accent bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent">Reload</button>
++          <button onClick={() => location.reload()} className="rounded-md border border-accent bg-accent px-3 py-1.5 text-xs font-semibold text-on-accent">{t("Reload")}</button>
+         </div>
+       </div>
+     );
+diff --git a/src/recording.ts b/src/recording.ts
+index 075c7ec..8d4a4e7 100644
+--- a/src/recording.ts
++++ b/src/recording.ts
+@@ -72,6 +72,13 @@ export class Recording {
+     return true;
+   }
+ 
++  keepRecentChunks(maxChunks: number) {
++    if (this.chunks.length <= maxChunks) return;
++    const oldest = this.chunks.shift()!;
++    this.length -= CHUNK;
++    for (const value of oldest.v) if (!Number.isNaN(value)) this.valid--;
++  }
++
+   clear() {
+     this.chunks = [];
+     this.length = this.valid = this.coulombs = 0;
+diff --git a/src/store.ts b/src/store.ts
+index 7494f02..32c75f3 100644
+--- a/src/store.ts
++++ b/src/store.ts
+@@ -102,6 +102,7 @@ export type State = {
+   // tcType: the meter's thermocouple type on the 0.22 level (SYST:DMM:TEMP:TYPE), null = K; unused below it.
+   dmm: { func: DmmFunc; auto: boolean; range: number; hold: boolean; holdMode: HoldMode; rel: boolean; cj: number | null; tcType: TcType | null };
+   ranges: number[]; // SI maxima from SYST:DMM:RANG:LIST?
++  vfcAvailable: boolean;
+   fahrenheit: boolean; // SYST:DMM:TEMP:UNIT?
+   // App-only: the thermocouple type the app converts DC mV as (null = none; type K is the meter's TEMP),
+   // and its cold junction in °C (never sent: the meter's CJUN is for its own type K).
+@@ -187,6 +188,7 @@ export const useDev = create<State>((set) => ({
+ 
+   dmm: { func: 'VDC', auto: true, range: 0, hold: false, holdMode: 'MAN', rel: false, cj: null, tcType: null },
+   ranges: [],
++  vfcAvailable: false,
+   fahrenheit: false,
+   tc: null,
+   tcCj: 25,
+diff --git a/src/views/Bode.tsx b/src/views/Bode.tsx
+index 35fd7e3..da1fba0 100644
+--- a/src/views/Bode.tsx
++++ b/src/views/Bode.tsx
+@@ -1,3 +1,4 @@
++import { t } from '../language';
+ import { Download, Loader2, Play, Square } from 'lucide-react';
+ import { clsx } from 'clsx';
+ import { useEffect, useMemo, useReducer, useRef, useState, type RefObject } from 'react';
+@@ -59,20 +60,20 @@ export function Bode() {
+       </div>
+ 
+       <aside className="space-y-4">
+-        <Panel title="Sweep">
++        <Panel title={t("Sweep")}>
+           <div className="space-y-3">
+             {/* A sweep runs the plan it started with: Stop it to change the plan. */}
+             <fieldset disabled={b.running} className="space-y-3 disabled:opacity-40">
+-              <Row label="Range"><Seg size="xs" value={b.custom ? 'CUSTOM' : 'PRESET'} options={[{ id: 'PRESET', label: 'Presets' }, { id: 'CUSTOM', label: 'Custom' }]} onChange={(v) => pickRange(v === 'CUSTOM')} /></Row>
++              <Row label={t("Range")}><Seg size="xs" value={b.custom ? 'CUSTOM' : 'PRESET'} options={[{ id: 'PRESET', label: 'Presets' }, { id: 'CUSTOM', label: 'Custom' }]} onChange={(v) => pickRange(v === 'CUSTOM')} /></Row>
+               {b.custom ? (
+                 <>
+-                  <Row label="Start"><SiField label="Start frequency" value={b.start} fmt={fmtHz} onCommit={(t) => commitEnd('start', t)} className={field} /></Row>
+-                  <Row label="Stop"><SiField label="Stop frequency" value={b.stop} fmt={fmtHz} onCommit={(t) => commitEnd('stop', t)} className={field} /></Row>
++                  <Row label={t("Start")}><SiField label="Start frequency" value={b.start} fmt={fmtHz} onCommit={(t) => commitEnd('start', t)} className={field} /></Row>
++                  <Row label={t("Stop")}><SiField label="Stop frequency" value={b.stop} fmt={fmtHz} onCommit={(t) => commitEnd('stop', t)} className={field} /></Row>
+                 </>
+               ) : (
+                 <>
+-                  <Row label="Start"><Select label="Start frequency" value={b.start} options={startOpts} onChange={(start) => set({ start })} /></Row>
+-                  <Row label="Stop"><Select label="Stop frequency" value={b.stop} options={stopOpts} onChange={(stop) => set({ stop })} /></Row>
++                  <Row label={t("Start")}><Select label="Start frequency" value={b.start} options={startOpts} onChange={(start) => set({ start })} /></Row>
++                  <Row label={t("Stop")}><Select label="Stop frequency" value={b.stop} options={stopOpts} onChange={(stop) => set({ stop })} /></Row>
+                 </>
+               )}
+               {(note ?? rangeError) && <p role="alert" className="text-xs text-danger">{note ?? rangeError}</p>}
+diff --git a/src/views/Dmm.tsx b/src/views/Dmm.tsx
+index fef41f0..bad92bd 100644
+--- a/src/views/Dmm.tsx
++++ b/src/views/Dmm.tsx
+@@ -1,14 +1,17 @@
++import { t } from '../language';
++import { DmmDial } from './DmmDial';
+ import { clsx } from 'clsx';
+ import { Download, Pause, Play, Trash2, TriangleAlert } from 'lucide-react';
+ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+ import uPlot from 'uplot';
+-import { DMM_FUNCS, dmmBase, dmmLabel, dmmFormatter, dmmLimits, dmmScale, fwHas, hazard, HOLD_MODES, MODELS, scaleFor, type DmmFunc } from '../device';
++import { DMM_FUNCS, dmmBase, dmmFormatter, dmmLimits, dmmScale, fwHas, hazard, HOLD_MODES, MODELS, scaleFor, type DmmFunc } from '../device';
+ import { dmmRangeText, fmtCharge, fmtStable, type DmmFormat } from '../format';
+ import { junctionWindow, TC_TYPES, type TcType } from '../thermocouple';
+ import { heldIdx, histogram, stdDev, windowExtent, yFloor } from '../dsp';
+ import * as io from '../io';
++import { dmmLive } from '../io/dmm';
+ import { axis, legendIn, legendValue, Plot } from '../Plot';
+-import { decimate, REC_MAX, type Trace } from '../recording';
++import { decimate, REC_MAX, type Recording, type Trace } from '../recording';
+ import { useDev, type Cond, type SaveOff, type State } from '../store';
+ import { colors } from '../theme';
+ import { Btn, Panel, Seg, Stat, Toggle } from '../ui';
+@@ -17,6 +20,7 @@ import { Btn, Panel, Seg, Stat, Toggle } from '../ui';
+ // the mA jack). A pair is one button: clicking it again flips DC ⇄ AC.
+ const GROUPS: DmmFunc[][] = [['VDC', 'VAC'], ['RES'], ['CONT'], ['DIOD'], ['CAP'], ['ADC', 'AAC'], ['MVDC', 'MVAC'], ['TEMP'], ['MADC', 'MAAC']];
+ 
++const NOMINAL_VOLTAGES = [3, 9, 12, 19, 24, 36, 42, 54, 72];
+ const WINDOWS = [{ id: 10, label: '10s' }, { id: 60, label: '1m' }, { id: 600, label: '10m' }, { id: 3600, label: '1h' }, { id: 0, label: 'all' }];
+ const KINDS = [{ id: 'line' as const, label: 'Line' }, { id: 'hist' as const, label: 'Histogram' }];
+ // A reading holds until the next one: the meter never shows the values a sloped segment would claim.
+@@ -36,10 +40,21 @@ const siLabel = (v: number, base: string) => {
+   return `${+(v / s.div).toPrecision(4)} ${s.unit}`;
+ };
+ 
++function dmmLabel(func: DmmFunc, tc?: string | null) {
++  const label = t(DMM_FUNCS.find((entry) => entry.id === func)!.label);
++  return tc ? `${label} (${t('type')} ${tc})` : label;
++}
++
+ export function Dmm() {
+   const dmm = useDev((s) => s.dmm);
+   const patch = useDev((s) => s.patch);
+   const ranges = useDev((s) => s.ranges);
++  const [manualScale, setManualScale] = useState<{ func: DmmFunc; index: number; voltage: number } | null>(null);
++  const displayLimit = !dmm.auto && manualScale?.func === dmm.func && manualScale.index === dmm.range
++    && ranges[dmm.range] > manualScale.voltage ? manualScale.voltage : undefined;
++  useEffect(() => {
++    setManualScale((scale) => scale && !dmm.auto && scale.func === dmm.func && scale.index === dmm.range ? scale : null);
++  }, [dmm.auto, dmm.func, dmm.range]);
+   const reading = useDev(io.liveReading);
+   const dstats = useDev((s) => s.dstats);
+   const f = DMM_FUNCS.find((x) => x.id === dmm.func)!; // the meter's function: its ranges are in its unit
+@@ -49,12 +64,14 @@ export function Dmm() {
+   const fahrenheit = useDev((s) => s.fahrenheit);
+   const sc = dmmScale(func, ranges[dmm.range], fahrenheit);
+   const recordedSc = useRecordedScale(sc);
+-  const ac = dmm.func.endsWith('AC');
++  const ac = dmm.func.endsWith('AC') || dmm.func === 'VFC';
+ 
+   const format = useDev((s) => dmmFormatter(s.idn?.fw, func));
+   const shown = readoutText(reading, sc, format);
+   const live = reading !== null && !reading.blank && !reading.over;
+   const n = dstats.n;
++  const [analog, setAnalog] = useState(false);
++  const model = useDev((s) => s.model);
+ 
+   return (
+     <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
+@@ -67,10 +84,15 @@ export function Dmm() {
+               {dmm.rel && <Badge tone="accent">REL Δ</Badge>}
+               {dmm.hold && <Badge tone="amber">HOLD</Badge>}
+               <LogBadge />
++              <Seg size="xs" value={analog ? 'dial' : 'digits'} options={[
++                { id: 'digits', label: t('Digital') }, { id: 'dial', label: t('Analog') },
++              ]} onChange={(view) => setAnalog(view === 'dial')} />
+               {!dmm.hold && live && <Badge tone="success">LIVE</Badge>}
+             </div>
+           }
+         >
++          {analog ? <DmmDial value={reading?.v ?? null} over={!!reading?.over} secondary={ac && reading?.sec ? siLabel(reading.sec, 'Hz') : ''}
++            sc={sc} readout={shown} range={ranges[dmm.range]} displayLimit={displayLimit} model={model} func={func} hold={dmm.hold} relative={dmm.rel} /> : (
+           <div className="@container flex items-end justify-center gap-4 py-6">
+             <span
+               className={clsx(
+@@ -83,18 +105,19 @@ export function Dmm() {
+             </span>
+             <span className="mb-2 font-mono text-3xl font-semibold text-muted">{shown.unit}</span>
+           </div>
++          )}
+           <Warnings />
+           <div className="flex flex-wrap justify-around gap-x-4 gap-y-1 border-t border-border pt-3 text-xs">
+-            <Meta label="Range" value={ranges.length ? `${dmm.auto ? 'Auto · ' : ''}${ranges[dmm.range] !== undefined ? siLabel(ranges[dmm.range], f.base) : '?'}` : '—'} />
+-            <Meta label="Secondary" value={reading?.sec != null ? (ac ? siLabel(reading.sec, 'Hz') : tc ? `${(reading.sec * 1000).toFixed(3)} mV` : String(reading.sec)) : '—'} />
+-            <Meta label="Resolution" value={`${(10 ** -sc.dp).toFixed(sc.dp)} ${sc.unit}`} />
+-            <Meta label="Samples" value={n.toLocaleString('en')} />
++            <Meta label={t("Range")} value={ranges.length ? `${dmm.auto ? 'Auto · ' : ''}${ranges[dmm.range] !== undefined ? siLabel(ranges[dmm.range], f.base) : '?'}` : '—'} />
++            <Meta label={t("Secondary")} value={reading?.sec != null ? (ac ? siLabel(reading.sec, 'Hz') : tc ? `${(reading.sec * 1000).toFixed(3)} mV` : String(reading.sec)) : '—'} />
++            <Meta label={t("Resolution")} value={`${(10 ** -sc.dp).toFixed(sc.dp)} ${sc.unit}`} />
++            <Meta label={t("Samples")} value={n.toLocaleString('en')} />
+           </div>
+         </Panel>
+ 
+         <SavedNotice />
+ 
+-        <Trend sc={recordedSc} />
++        <Trend recordedScale={recordedSc} liveScale={sc} />
+ 
+         <Statistics sc={recordedSc} />
+       </div>
+@@ -102,9 +125,12 @@ export function Dmm() {
+       <aside className="space-y-4">
+         <FunctionPanel />
+ 
+-        <RangePanel />
++        <RangePanel displayLimit={displayLimit} onRange={(index, voltage) => {
++          setManualScale(voltage === undefined ? null : { func: dmm.func, index, voltage });
++          if (index !== dmm.range) patch('dmm', { range: index });
++        }} />
+ 
+-        <Panel title="Hold & Relative">
++        <Panel title={t("Hold & Relative")}>
+           <div className="space-y-3">
+             <Seg size="xs" className="w-full" value={dmm.holdMode} options={HOLD_MODES.map((h) => ({ id: h, label: { MAN: 'Manual', DEL: 'Delay', STAB: 'Stable', AUTO: 'Auto' }[h] }))} onChange={(holdMode) => patch('dmm', { holdMode })} />
+             <div className="grid grid-cols-2 gap-2">
+@@ -136,17 +162,17 @@ function ThermocouplePanel() {
+   const setView = useDev((s) => s.set);
+   if (!shown) return null;
+   return (
+-    <Panel title="Thermocouple">
++    <Panel title={t("Thermocouple")}>
+       <div className="space-y-2">
+         <Seg size="xs" className="w-full" value={tc ?? 'K'} options={TC_TYPES.map((id) => ({ id, label: id }))} onChange={io.setThermocouple} />
+         {tc && !native ? (
+           <>
+-            <JunctionField label="Junction °C" value={tcCj} onCommit={(v) => setView({ tcCj: v })} />
++            <JunctionField label={t("Junction °C")} value={tcCj} onCommit={(v) => setView({ tcCj: v })} />
+             <p className="text-[11px] text-muted">The meter measures DC mV; the panel converts it (NIST ITS-90) with this junction temperature, which stays in the panel.</p>
+           </>
+         ) : (
+           <>
+-            <JunctionField label="Manual junction °C" value={cj} onCommit={(v) => patch('dmm', { cj: v })} />
++            <JunctionField label={t("Manual junction °C")} value={cj} onCommit={(v) => patch('dmm', { cj: v })} />
+             <p className="text-[11px] text-muted">Entering a value switches the meter to this manual junction. Back to the built-in sensor: MENU → Measurement → Junction source on the meter.</p>
+           </>
+         )}
+@@ -215,7 +241,7 @@ function Warnings() {
+   return (
+     <>
+       {danger && <p role="alert" className={clsx(banner, 'border-danger/50 text-danger')}><TriangleAlert size={16} /> {danger}</p>}
+-      {probes && <p role="status" className={clsx(banner, 'border-amber/50 text-amber')}><TriangleAlert size={16} /> Check the probes: move the red lead out of the A / mA jack.</p>}
++      {probes && <p role="status" className={clsx(banner, 'border-amber/50 text-amber')}><TriangleAlert size={16} /> {t("Check the probes: move the red lead out of the A / mA jack.")}</p>}
+     </>
+   );
+ }
+@@ -263,33 +289,40 @@ function Statistics({ sc }: { sc: Scale }) {
+   // Average and σ resolve below one display count, so they get two extra decimals.
+   const fmt = (x: number, extra = 0) => (n ? Object.values(format(x, sc, extra)).join(' ') : '—');
+   return (
+-    <Panel title="Statistics">
++    <Panel title={t("Statistics")}>
+       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 2xl:grid-cols-6">
+-        <Stat label="Average" value={fmt(dstats.mean, 2)} />
+-        <Stat label="Minimum" value={fmt(dstats.min)} tone="text-success" />
+-        <Stat label="Maximum" value={fmt(dstats.max)} tone="text-danger" />
+-        <Stat label="Peak to peak" value={fmt(dstats.max - dstats.min)} />
+-        <Stat label="Std dev σ" value={fmt(stdDev(dstats), 2)} />
+-        <Stat label="Count" value={n ? n.toLocaleString('en') : '—'} />
++        <Stat label={t("Average")} value={fmt(dstats.mean, 2)} />
++        <Stat label={t("Minimum")} value={fmt(dstats.min)} tone="text-success" />
++        <Stat label={t("Maximum")} value={fmt(dstats.max)} tone="text-danger" />
++        <Stat label={t("Peak to peak")} value={fmt(dstats.max - dstats.min)} />
++        <Stat label={t("Std dev σ")} value={fmt(stdDev(dstats), 2)} />
++        <Stat label={t("Count")} value={n ? n.toLocaleString('en') : '—'} />
+         {/* `dstats` moves with every recorded reading, so this re-renders with the recording. */}
+-        {charged && <Stat label="Charge" value={fmtCharge(io.dmmRec.coulombs / 3600)} />}
++        {charged && <Stat label={t("Charge")} value={fmtCharge(io.dmmRec.coulombs / 3600)} />}
+       </div>
+     </Panel>
+   );
+ }
+ 
+-function Trend({ sc }: { sc: Scale }) {
++function Trend({ recordedScale, liveScale }: { recordedScale: Scale; liveScale: Scale }) {
++  const reading = useDev((s) => s.reading);
++  const logging = useDev((s) => s.logging);
++  const connected = useDev((s) => s.link === "connected");
++  const [history, setHistory] = useState(false);
+   const recRev = useDev((s) => s.recRev);
+   const dstats = useDev((s) => s.dstats);
+   const center = useDev((s) => s.reading?.v ?? 0);
+   const [kind, setKind] = useState<'line' | 'hist'>('line');
+   const win = useDev((s) => s.trendWin);
+-  const [manual, setManual] = useManualY();
++  const live = kind === "line" && !logging && !(history && io.dmmRec.length);
++  const source = live ? dmmLive : io.dmmRec;
++  const sc = live ? liveScale : recordedScale;
++  const [manual, setManual] = useManualY(live);
+   const legend = useRef<HTMLDivElement>(null);
+   const theme = useDev((s) => s.theme);
+-  const { end, x0, x1 } = useTimeWindow(win);
+-  // `recRev` is the recording's change signal: `io.dmmRec` itself keeps its identity.
+-  const trace = useMemo(() => decimate(io.dmmRec, x0, x1), [recRev, x0, x1]);
++  const { end, x0, x1 } = useTimeWindow(win, source, logging || (live && connected));
++  const revision = live ? reading : recRev;
++  const trace = useMemo(() => decimate(source, x0, x1), [source, revision, x0, x1]);
+   const gaps = useRef(trace.gaps);
+   gaps.current = trace.gaps;
+   const width = dstats.lsd || sc.lsd;
+@@ -312,7 +345,7 @@ function Trend({ sc }: { sc: Scale }) {
+ 
+   // `x` is the value typed, `lo`/`hi` the range it makes.
+   const setY = (x: number, lo: number, hi: number) => {
+-    const why = unreadable(x, chartFunc(useDev.getState()));
++    const why = unreadable(x, live ? io.shownFunc(useDev.getState()) : chartFunc(useDev.getState()));
+     if (why) return why;
+     if (lo >= hi) return 'Min must be below Max';
+     setManual({ lo, hi });
+@@ -320,23 +353,28 @@ function Trend({ sc }: { sc: Scale }) {
+   };
+   return (
+     <Panel
+-      title={kind === 'line' ? 'Trend' : 'Distribution'}
++      title={t(kind === 'line' ? 'Trend' : 'Distribution')}
+       right={
+         <div className="flex flex-wrap items-center justify-end gap-1.5">
+           {/* One trace: clicking the legend must not hide it. */}
+           <div ref={legend} className="head-legend dmm-legend pointer-events-none font-mono text-xs" />
+           <Seg size="xs" value={kind} options={KINDS} onChange={setKind} />
++          {kind === 'line' && !logging && !!io.dmmRec.length && (
++            <Seg size="xs" value={live ? 'live' : 'history'} options={[
++              { id: 'live', label: t('Live') }, { id: 'history', label: t('Recording') },
++            ]} onChange={(source) => setHistory(source === 'history')} />
++          )}
+           {kind === 'line' && <Seg size="xs" value={win} options={WINDOWS} onChange={(trendWin) => useDev.getState().set({ trendWin })} />}
+         </div>
+       }
+     >
+       <div className="relative">
+         <Plot opts={opts} data={data} x={kind === 'line' ? [x0, x1] : undefined} className="h-64" />
+-        <ChartNotes manual={kind === 'line' ? manual : null} trace={trace} x0={x0} x1={x1} sc={sc} />
++        <ChartNotes live={live} hasData={source.length > 0} manual={kind === 'line' ? manual : null} trace={trace} x0={x0} x1={x1} sc={sc} />
+       </div>
+       {kind === 'line' ? (
+         <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+-          <div className="w-36"><Toggle label="Auto Y" on={!manual} onChange={(auto) => setManual(auto ? null : range(yAuto(...windowExtent(trace.t, trace.v, x0, x1), sc.lsd)))} /></div>
++          <div className="w-36"><Toggle label={t("Auto Y")} on={!manual} onChange={(auto) => setManual(auto ? null : range(yAuto(...windowExtent(trace.t, trace.v, x0, x1), sc.lsd)))} /></div>
+           {manual && <YInput label="Min" v={manual.lo} sc={sc} onCommit={(lo) => setY(lo, lo, manual.hi)} />}
+           {manual && <YInput label="Max" v={manual.hi} sc={sc} onCommit={(hi) => setY(hi, manual.lo, hi)} />}
+         </div>
+@@ -368,19 +406,19 @@ const gapTicks = (gaps: RefObject<number[]>) => (u: uPlot) => {
+ // The line view's x window. A bounded one starts at the first reading while it fills (the trace grows
+ // rightward), then rolls with the clock while logging (also when HOLD stops new readings). Not logging,
+ // it ends at the last point.
+-function useTimeWindow(win: number) {
+-  const logging = useDev((s) => s.logging);
+-  useDev((s) => s.recRev); // re-read io.dmmRec when the recording changes
++function useTimeWindow(win: number, source: Recording, rolling: boolean) {
+   const now = useNow(1000);
+-  const { first, last } = io.dmmRec;
+-  const end = !logging && last !== undefined ? last : Math.max(now, last ?? 0), t0 = first ?? end;
++  const { first, last } = source;
++  const end = !rolling && last !== undefined ? last : Math.max(now, last ?? 0), t0 = first ?? end;
+   const x0 = win ? Math.max(t0, end - win) : t0, x1 = win ? x0 + win : Math.max(end, t0 + 10);
+   return { end, x0, x1 };
+ }
+ 
+ // Text over the plot: how to fill an empty chart, and which side of a manual Y range cuts readings off.
+-function ChartNotes({ manual, trace, x0, x1, sc }: { manual: { lo: number; hi: number } | null; trace: Trace; x0: number; x1: number; sc: Scale }) {
+-  if (!io.dmmRec.length) return <EmptyNote sc={sc} />;
++function ChartNotes({ live, hasData, manual, trace, x0, x1, sc }: { live: boolean; hasData: boolean; manual: { lo: number; hi: number } | null; trace: Trace; x0: number; x1: number; sc: Scale }) {
++  if (!hasData) return live ? (
++    <span className="pointer-events-none absolute inset-0 grid place-items-center text-xs text-muted">{t('Waiting for readings')}</span>
++  ) : <EmptyNote sc={sc} />;
+   if (!manual) return null;
+   const [lo, hi] = windowExtent(trace.t, trace.v, x0, x1);
+   const value = (x: number) => fmtIn(x, sc);
+@@ -427,9 +465,9 @@ function unreadable(x: number, { func, tc }: { func: DmmFunc; tc: TcType | null
+ const chartFunc = (s: State) => (s.recorded ? { func: s.recorded.func, tc: s.recorded.tc ?? null } : io.shownFunc(s));
+ 
+ // The manual Y range is in one unit: a chart of another function or unit drops back to auto.
+-function useManualY() {
++function useManualY(live: boolean) {
+   const key = useDev((s) => {
+-    const { func, fahrenheit } = s.recorded ?? { func: s.dmm.func, fahrenheit: s.fahrenheit };
++    const { func, fahrenheit } = (live ? null : s.recorded) ?? { func: io.shownFunc(s).func, fahrenheit: s.fahrenheit };
+     return `${func} ${dmmBase(func, fahrenheit)}`;
+   });
+   const y = useDev((s) => s.trendY);
+@@ -520,18 +558,20 @@ function useNow(ms: number) {
+ 
+ function FunctionPanel() {
+   const func = useDev((s) => io.shownFunc(s).func); // °C lights up for an app thermocouple type too
++  const vfcAvailable = useDev((s) => s.vfcAvailable);
+   const junctionNeeded = useDev((s) => s.junctionNeeded);
+   return (
+-    <Panel title="Function">
++    <Panel title={t("Function")}>
+       <div className="grid grid-cols-3 gap-1.5">
+-        {GROUPS.map((g) => {
++        {GROUPS.map((group) => {
++          const g: DmmFunc[] = group[0] === 'VDC' && vfcAvailable ? [...group, 'VFC'] : group;
+           const active = g.includes(func);
+           const cur = DMM_FUNCS.find((x) => x.id === (active ? func : g[0]))!;
+-          const next = active && g.length > 1 ? g[1 - g.indexOf(func)] : g[0];
++          const next = active ? g[(g.indexOf(func) + 1) % g.length] : g[0];
+           return (
+             <button
+               key={g[0]}
+-              title={g.length > 1 ? `${cur.label} · click again for ${DMM_FUNCS.find((x) => x.id === g[1 - g.indexOf(cur.id)])!.label}` : cur.label}
++              title={g.length > 1 ? `${t(cur.label)} → ${t(DMM_FUNCS.find((x) => x.id === next)!.label)}` : t(cur.label)}
+               onClick={() => io.setDmmFunc(next)}
+               className={clsx(
+                 'flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-md border font-mono text-sm font-semibold transition-colors',
+@@ -541,7 +581,7 @@ function FunctionPanel() {
+               {g.length > 1 ? cur.short.replace(/[⎓~]/, '') : cur.short}
+               {g.length > 1 && (
+                 <span className="flex gap-1.5 text-xs">
+-                  {g.map((id) => <span key={id} className={id === func ? 'font-bold text-accent' : 'font-normal text-muted'}>{id.endsWith('AC') ? 'AC' : 'DC'}</span>)}
++                  {g.map((id) => <span key={id} className={id === func ? 'font-bold text-accent' : 'font-normal text-muted'}>{id === 'VFC' ? 'V.F.C.' : id.endsWith('AC') ? 'AC' : 'DC'}</span>)}
+                 </span>
+               )}
+             </button>
+@@ -555,30 +595,48 @@ function FunctionPanel() {
+   );
+ }
+ 
+-function RangePanel() {
++function RangePanel({ displayLimit, onRange }: {
++  displayLimit?: number;
++  onRange: (index: number, voltage?: number) => void;
++}) {
+   const dmm = useDev((s) => s.dmm);
+   const ranges = useDev((s) => s.ranges);
+   const patch = useDev((s) => s.patch);
+   const base = DMM_FUNCS.find((x) => x.id === dmm.func)!.base;
+-  if (!ranges.length) return null; // RANG:LIST? is empty for continuity, diode and Type K: nothing to choose
++  if (!ranges.length) return null;
++  const voltageMode = dmm.func === 'VDC' || dmm.func === 'VAC' || dmm.func === 'VFC';
++  const options = ranges.map((value, index) => ({ value, index, nominal: false }));
++  if (voltageMode) {
++    for (const value of NOMINAL_VOLTAGES) {
++      const index = ranges.findIndex((limit) => limit >= value);
++      if (index >= 0 && ranges[index] !== value) options.push({ value, index, nominal: true });
++    }
++    options.sort((a, b) => a.value - b.value);
++  }
+   return (
+-    <Panel title="Range">
++    <Panel title={t("Range")}>
+       <div className="space-y-3">
+-        <Toggle label="Auto range" on={dmm.auto} onChange={(auto) => patch('dmm', { auto })} />
++        <Toggle label={t("Auto range")} on={dmm.auto} onChange={(auto) => patch('dmm', { auto })} />
+         <div className="flex flex-wrap gap-1">
+-          {ranges.map((r, i) => (
+-            <button
+-              key={i}
+-              disabled={dmm.auto}
+-              onClick={() => patch('dmm', { range: i })}
+-              className={clsx(
+-                'rounded border px-2 py-1 font-mono text-[11px] disabled:opacity-40',
+-                i === dmm.range ? 'border-accent bg-accent/15 text-fg' : 'border-border text-muted hover:text-fg',
+-              )}
+-            >
+-              {siLabel(r, base)}
+-            </button>
+-          ))}
++          {options.map(({ value, index, nominal }) => {
++            const active = !dmm.auto && (displayLimit ?? ranges[dmm.range]) === value;
++            return (
++              <button
++                key={value}
++                type="button"
++                disabled={dmm.auto}
++                aria-pressed={active}
++                title={nominal ? `${t('Hardware range')}: ${siLabel(ranges[index], base)}` : undefined}
++                onClick={() => onRange(index, nominal ? value : undefined)}
++                className={clsx(
++                  'rounded border px-2 py-1 font-mono text-[11px] disabled:opacity-40',
++                  active ? 'border-accent bg-accent/15 text-fg' : 'border-border text-muted hover:text-fg',
++                )}
++              >
++                {siLabel(value, base)}
++              </button>
++            );
++          })}
+         </div>
+       </div>
+     </Panel>
+@@ -614,16 +672,16 @@ function LogPanel({ sc }: { sc: Scale }) {
+     ? `The limit of ${REC_MAX.toLocaleString('en')} readings is reached. Export the CSV, then press "Clear data" to start a new recording.`
+     : other && `The data is from ${funcName(other.func, other.fahrenheit, other.tc)}. Switch back to it, or press "Clear data" to record something else.`;
+   return (
+-    <Panel title="Logging">
++    <Panel title={t("Logging")}>
+       <div className="space-y-2">
+-        <Row2 label="Logged rows" value={logged.toLocaleString('en')} />
++        <Row2 label={t("Logged rows")} value={logged.toLocaleString('en')} />
+         <SaveStatus />
+         <TriggerRows sc={sc} />
+         <StartButton blocked={blocked || null} />
+         <div className="grid grid-cols-2 gap-2">
+           <Btn disabled={!logged} onClick={io.exportDmmLog}><Download size={13} /> CSV</Btn>
+           {/* Also resets the meter's own statistics, so it works with nothing recorded. */}
+-          <Btn tone="danger" disabled={link !== 'connected' && !logged} onClick={() => void io.clearDmmData()}><Trash2 size={13} /> Clear data</Btn>
++          <Btn tone="danger" disabled={link !== 'connected' && !logged} onClick={() => void io.clearDmmData()}><Trash2 size={13} /> {t("Clear data")}</Btn>
+         </div>
+       </div>
+     </Panel>
+@@ -652,9 +710,9 @@ function TriggerRows({ sc }: { sc: Scale }) {
+   const locked = useDev((s) => s.armed || s.logging);
+   return (
+     <div className="space-y-2 border-t border-border pt-2">
+-      <CondRow label="Start when" c={trig.start} sc={sc} disabled={locked} onChange={(start) => io.setTrig({ start })} />
+-      <CondRow label="Stop when" c={trig.stop} sc={sc} onChange={(stop) => io.setTrig({ stop })} />
+-      {trig.start && <Toggle label="Repeat (arm again after each stop)" on={trig.repeat} onChange={(repeat) => io.setTrig({ repeat })} />}
++      <CondRow label={t("Start when")} c={trig.start} sc={sc} disabled={locked} onChange={(start) => io.setTrig({ start })} />
++      <CondRow label={t("Stop when")} c={trig.stop} sc={sc} onChange={(stop) => io.setTrig({ stop })} />
++      {trig.start && <Toggle label={t("Repeat (arm again after each stop)")} on={trig.repeat} onChange={(repeat) => io.setTrig({ repeat })} />}
+     </div>
+   );
+ }
+@@ -686,7 +744,7 @@ const NOT_SAVED: Record<SaveOff, string> = { unavailable: 'storage unavailable',
+ // Whether the recording would survive a reload.
+ function SaveStatus() {
+   const st = useDev((s) => s.saveState);
+-  if (st.kind !== 'off') return <Row2 label="Saved" value={st.kind === 'saved' ? CLOCK(new Date(st.at)) : '—'} />;
++  if (st.kind !== 'off') return <Row2 label={t("Saved")} value={st.kind === 'saved' ? CLOCK(new Date(st.at)) : '—'} />;
+   return <p className="text-[11px] text-amber">Not saved: {NOT_SAVED[st.why]}. A reload loses this recording.</p>;
+ }
+ 
+@@ -705,7 +763,7 @@ function SavedNotice() {
+       </p>
+       <div className="flex gap-2">
+         {offer.known && <Btn tone="success" disabled={busy} onClick={run(io.restoreSaved)}>{busy ? 'Restoring…' : 'Restore'}</Btn>}
+-        <Btn tone="danger" disabled={busy} onClick={run(io.discardSaved)}>Discard</Btn>
++        <Btn tone="danger" disabled={busy} onClick={run(io.discardSaved)}>{t("Discard")}</Btn>
+       </div>
+     </div>
+   );
+diff --git a/src/views/DmmDial.tsx b/src/views/DmmDial.tsx
+new file mode 100644
+index 0000000..7d485d6
+--- /dev/null
++++ b/src/views/DmmDial.tsx
+@@ -0,0 +1,106 @@
++import { useState } from 'react';
++import { type DmmFunc, type Model, dmmScale } from '../device';
++import { t } from '../language';
++
++type Props = {
++  value: number | null;
++  over: boolean;
++  secondary: string;
++  sc: ReturnType<typeof dmmScale>;
++  range?: number;
++  displayLimit?: number;
++  model: Model;
++  func: DmmFunc;
++  readout: { text: string; unit: string };
++  hold: boolean;
++  relative: boolean;
++};
++
++const halfAngle = 46;
++const pivotX = 160;
++const radius = Math.floor((159.5 - 18) / Math.sin(halfAngle * Math.PI / 180));
++const pivotY = 22 + radius;
++const angle = (fraction: number) => (2 * fraction - 1) * halfAngle;
++const point = (fraction: number, r: number) => {
++  const rad = angle(fraction) * Math.PI / 180;
++  return [pivotX + Math.sin(rad) * r, pivotY - Math.cos(rad) * r];
++};
++const arc = (start: number, end: number, r: number) =>
++  `M ${point(start, r).join(' ')} A ${r} ${r} 0 0 1 ${point(end, r).join(' ')}`;
++const ends = [0, 100, 300, 600, 1000, 1500, 2000, 2500, 3000, 3500];
++
++function dialScale({ value, range, displayLimit, func, sc, model }: Props, previousBand: number) {
++  if (displayLimit !== undefined) return { low: 0, high: displayLimit / sc.div, ticks: 30, major: 5, band: 0 };
++  if (func === 'TEMP') {
++    const magnitude = Math.abs(value ?? 0);
++    const previous = Math.abs(previousBand);
++    const margin = sc.unit === '°F' ? 2 : 1;
++    const keepBand = previous > 0 && (value === null || (
++      (Math.sign(value) === Math.sign(previousBand) || magnitude <= margin) &&
++      magnitude >= ends[previous - 1] - margin && magnitude <= ends[previous] + margin
++    ));
++    const upper = ends.findIndex((endpoint, index) => index > 0 && magnitude <= endpoint);
++    const band = keepBand ? previousBand : (value !== null && value < 0 ? -1 : 1) * (upper < 0 ? ends.length - 1 : upper);
++    const low = ends[Math.abs(band) - 1], high = ends[Math.abs(band)];
++    const step = high <= 100 ? 20 : high <= 300 ? 50 : 100;
++    return { low: band < 0 ? -high : low, high: band < 0 ? -low : high, ticks: (high - low) / step * 5, major: 5, band };
++  }
++  if (func === 'DIOD') return { low: 0, high: 3.3, ticks: 33, major: 11, band: 0 };
++  if (func === 'CAP') return { low: 0, high: sc.lsd * 10000 / sc.div, ticks: 10, major: 2, band: 0 };
++  const full = model === 'ZT706S' ? 66000 : 25000;
++  const countLimit = range === undefined ? full : Math.round(range / sc.lsd);
++  const clipped = countLimit >= 5 && countLimit < full && countLimit % 5 === 0;
++  const divisions = clipped || model === 'ZT703S' ? 5 : 6;
++  const major = clipped ? (countLimit % 25 ? 1 : 5) : full / 1000 / divisions;
++  return { low: 0, high: (clipped ? countLimit : full) * sc.lsd / sc.div, ticks: divisions * major, major, band: 0 };
++}
++
++export function DmmDial(props: Props) {
++  const { value, over, secondary, sc, func, readout, hold, relative, displayLimit } = props;
++  const unitKey = `${sc.unit}/${relative}`;
++  const [last, setLast] = useState({ unitKey, band: 0 });
++  const scale = dialScale(props, last.unitKey === unitKey ? last.band : 0);
++  if (last.unitKey !== unitKey || last.band !== scale.band) setLast({ unitKey, band: scale.band });
++  const shown = func === 'TEMP' ? value ?? 0 : Math.abs(value ?? 0) / sc.div;
++  const pastScale = displayLimit !== undefined && value !== null && Math.abs(value) > displayLimit;
++  const fraction = over || pastScale ? 1.06 : value === null ? 0 : Math.max(0, Math.min(1, (shown - scale.low) / (scale.high - scale.low)));
++  const needleTip = pivotY - radius + 4;
++  const caption = over ? 'OL' : pastScale ? `> ${displayLimit} V` : value === null ? t('No data') : '';
++  const description = [readout.text, readout.unit].filter(Boolean).join(" ");
++  return (
++    <svg viewBox="0 0 320 107" role="img"
++      aria-label={`${t('Analog')}: ${description}`}
++      className="mx-auto block w-full max-w-[42rem] overflow-hidden font-mono">
++      <path d={arc(-0.005, 1, radius - 1)} fill="none" stroke="currentColor" strokeWidth="2" className="text-muted" />
++      <path d={arc(1, 1.06, radius - 2)} fill="none" stroke="currentColor" strokeWidth="4" className="text-danger" />
++      {Array.from({ length: scale.ticks + 1 }, (_, index) => {
++        const f = index / scale.ticks, major = index % scale.major === 0;
++        const [x1, y1] = point(f, radius - 1), [x2, y2] = point(f, radius - (major ? 9 : 5));
++        const [x, y] = point(f, radius + 12);
++        const label = scale.low + f * (scale.high - scale.low);
++        return (
++          <g key={index} className="text-muted">
++            <line {...{ x1, y1, x2, y2 }} stroke="currentColor" strokeWidth={major ? 2 : 1} />
++            {major && <text x={Math.max(14, Math.min(306, x))} y={Math.max(9, y)} fill="currentColor" fontSize="10" textAnchor="middle" dominantBaseline="middle">{Number(label.toPrecision(4))}</text>}
++          </g>
++        );
++      })}
++      <g fill="currentColor" fontSize="11" className="text-muted">
++        <text x={pivotX} y="54" textAnchor="middle" fontSize="17" fontWeight="600"
++          className={over ? 'text-danger' : hold ? 'text-amber' : value === null ? 'text-muted' : 'text-fg'}>{description}</text>
++        {relative && <text x={pivotX} y="73" textAnchor="middle">REL Δ</text>}
++        {secondary && <text x="311" y="12" textAnchor="end">{secondary}</text>}
++      </g>
++      <path d={`M 158 ${needleTip + 56} V ${needleTip + 6} L 160 ${needleTip} L 162 ${needleTip + 6} V ${needleTip + 56} Z`}
++        fill="currentColor" className={over || pastScale ? 'text-danger' : 'text-accent'}
++        style={{
++          transformOrigin: `${pivotX}px ${pivotY}px`, transform: `rotate(${angle(fraction)}deg)`,
++          transition: 'transform 180ms ease-out',
++        }} />
++      <text x="30" y="101" fill="currentColor" fontSize="13" className={over || pastScale ? 'text-danger' : 'text-muted'}>
++        {func !== 'TEMP' && value !== null && value < 0 ? '− ' : ''}{caption}
++      </text>
++      {hold && <text x="8" y="12" fill="currentColor" fontSize="12" className="text-amber">HOLD</text>}
++    </svg>
++  );
++}
+diff --git a/src/views/Files.tsx b/src/views/Files.tsx
+index a8b23a9..89adf1b 100644
+--- a/src/views/Files.tsx
++++ b/src/views/Files.tsx
+@@ -1,3 +1,4 @@
++import { t } from '../language';
+ // The device's data folders, read-only (owner rule: no delete, no upload). While it is open the live
+ // loop is stopped (io.openFiles, before it opens); Close restarts it once every file read has finished (io.closeFiles).
+ import { Download, Loader2, RefreshCw, X } from 'lucide-react';
+@@ -52,7 +53,7 @@ export function FilesDialog() {
+       <div className="flex max-h-full w-xl max-w-full flex-col rounded-lg border border-border bg-panel p-4" onClick={(e) => e.stopPropagation()}>
+         <div className="mb-3 flex items-center justify-between">
+           <h2 className="text-sm font-semibold">Device files <span className="font-normal text-muted">· read-only · live view paused</span></h2>
+-          <button aria-label="Close" onClick={close} className="text-muted hover:text-fg"><X size={16} /></button>
++          <button aria-label={t("Close")} onClick={close} className="text-muted hover:text-fg"><X size={16} /></button>
+         </div>
+         <div className="mb-3 flex items-center gap-2">
+           <Seg size="xs" className="min-w-0 flex-1 overflow-x-auto" value={folder} onChange={setFolder} options={io.FOLDERS.map((id) => ({ id, label: id }))} />
+diff --git a/src/views/Generator.tsx b/src/views/Generator.tsx
+index b3dcdac..97e5d62 100644
+--- a/src/views/Generator.tsx
++++ b/src/views/Generator.tsx
+@@ -1,3 +1,4 @@
++import { t } from '../language';
+ import { clsx } from 'clsx';
+ import { Info, Power } from 'lucide-react';
+ import { useEffect, useRef, useState, type RefObject } from 'react';
+@@ -85,7 +86,7 @@ export function Generator() {
+   return (
+     <div className="grid gap-4 xl:grid-cols-[1fr_320px]">
+       <div className="min-w-0 space-y-4">
+-        <Panel title="Waveform">
++        <Panel title={t("Waveform")}>
+           <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+             {SHAPES.map((s) => (
+               <button
+@@ -107,13 +108,13 @@ export function Generator() {
+         </Panel>
+ 
+         <Panel
+-          title="Frequency"
++          title={t("Frequency")}
+           right={<span className={clsx('rounded border px-2 py-0.5 text-xs font-semibold', g.out ? 'border-success/40 text-success' : 'border-border text-muted')}>{g.out ? 'OUTPUT ON' : 'OUTPUT OFF'}</span>}
+         >
+           <div className="flex flex-col items-center gap-4 py-4">
+             <SiField
+               inputRef={freqField}
+-              label="Frequency"
++              label={t("Frequency")}
+               value={g.freq}
+               fmt={fmtHz}
+               onCommit={commitFreq}
+@@ -195,7 +196,7 @@ function SquarePanel({ g, model, set }: { g: Gen; model: Model; set: SetGen }) {
+     <Panel title="Square">
+       <div className="space-y-3">
+         <label className="block text-xs">
+-          <div className="mb-1 flex justify-between"><span className="text-muted">Duty cycle</span><span className="font-mono">{g.duty.toFixed(1)} %</span></div>
++          <div className="mb-1 flex justify-between"><span className="text-muted">{t("Duty cycle")}</span><span className="font-mono">{g.duty.toFixed(1)} %</span></div>
+           <input type="range" min={duty.min} max={duty.max} step={duty.step} value={g.duty} onChange={(e) => set({ duty: +e.target.value })} className="w-full accent-accent" />
+         </label>
+         {levels && (
+@@ -212,7 +213,7 @@ function SquarePanel({ g, model, set }: { g: Gen; model: Model; set: SetGen }) {
+ // so each slider stops at the other.
+ function LevelPanel({ g, set }: { g: Gen; set: SetGen }) {
+   return (
+-    <Panel title="Level">
++    <Panel title={t("Level")}>
+       <div className="space-y-3">
+         <Seg size="xs" className="w-full" value={g.prof} options={[{ id: 'DED', label: 'Dedicated' }, { id: 'LOW', label: 'Low' }, { id: 'HIGH', label: 'High' }, { id: 'CUST', label: 'Custom' }]} onChange={(prof) => set({ prof })} />
+         {(['low', 'high'] as const).map((k) => (
+@@ -232,7 +233,7 @@ function LevelPanel({ g, set }: { g: Gen; set: SetGen }) {
+ 
+ function OutputPanel({ g, model, over, set }: { g: Gen; model: Model; over: boolean; set: SetGen }) {
+   return (
+-    <Panel title="Output">
++    <Panel title={t("Output")}>
+       <button
+         onClick={() => set({ out: !g.out })}
+         disabled={over}
+@@ -253,10 +254,10 @@ function OutputPanel({ g, model, over, set }: { g: Gen; model: Model; over: bool
+ function AmplitudePanel({ g, set }: { g: Gen; set: SetGen }) {
+   const cap = ampLimit(g.shape, g.freq);
+   return (
+-    <Panel title="Amplitude">
++    <Panel title={t("Amplitude")}>
+       <div className="space-y-3">
+         <label className="block text-xs">
+-          <div className="mb-1 flex justify-between"><span className="text-muted">Amplitude</span><span className={clsx('font-mono', g.amp > cap && 'text-danger')}>{g.amp.toFixed(1)} V</span></div>
++          <div className="mb-1 flex justify-between"><span className="text-muted">{t("Amplitude")}</span><span className={clsx('font-mono', g.amp > cap && 'text-danger')}>{g.amp.toFixed(1)} V</span></div>
+           <input type="range" min={0} max={cap} step={0.1} value={Math.min(g.amp, cap)} onChange={(e) => set({ amp: +(+e.target.value).toFixed(1) })} className="w-full accent-accent" />
+         </label>
+         <p className="flex gap-1.5 text-[11px] text-muted">
+diff --git a/src/views/Scope.tsx b/src/views/Scope.tsx
+index 3ff7da3..f0cda9a 100644
+--- a/src/views/Scope.tsx
++++ b/src/views/Scope.tsx
+@@ -1,3 +1,4 @@
++import { t } from '../language';
+ import { clsx } from 'clsx';
+ import { Binary, ChevronRight, Crosshair, Info, Download, ImageDown, Keyboard, ListChecks, Play, RotateCcw, Sparkles, Square, StepForward, Waves, Zap } from 'lucide-react';
+ import { useCallback, useEffect, useRef, useState } from 'react';
+@@ -79,7 +80,7 @@ export function Scope() {
+           <Btn tone={stopped ? 'danger' : 'success'} active className="w-24" title="Run / Stop (Space)" onClick={() => void (stopped ? io.scopeRun() : io.scopeStop())}>
+             {stopped ? <><Square size={12} /> Stopped</> : <><Play size={12} /> Running</>}
+           </Btn>
+-          <Btn onClick={() => void io.scopeSingle()} active={s.sweep === 'SING'} title="Single (S)"><StepForward size={13} /> Single</Btn>
++          <Btn onClick={() => void io.scopeSingle()} active={s.sweep === 'SING'} title="Single (S)"><StepForward size={13} /> {t("Single")}</Btn>
+           <Btn onClick={() => void io.scopeForce()} disabled={stat !== 'WAIT'} title="TFORce"><Zap size={13} /> Force</Btn>
+           <Btn onClick={() => void auto()}><Sparkles size={13} /> Auto</Btn>
+           <span className={clsx('rounded border px-2 py-0.5 font-mono text-xs font-semibold', statClass(stat))}>{stat}</span>
+@@ -303,10 +304,10 @@ function Sidebar({ s, set, setCh, say }: {
+       <Fold title="Horizontal" summary={`${fmtTime(tb)}/div · ${fmtTime(s.hoff)}`} {...fold('hor')}>
+         <div className="space-y-3">
+           <Stepper label="Time/div" value={s.tb} count={xy ? XY_TB_MAX + 1 : TIMEBASES.length} display={fmtTime(tb)} onChange={(tb) => set({ tb })} />
+-          <Slider label="Offset" value={s.hoff / tb} min={-5} max={5} step={0.1} show={fmtTime(s.hoff)} onChange={(d) => set({ hoff: d * tb })} />
++          <Slider label={t("Offset")} value={s.hoff / tb} min={-5} max={5} step={0.1} show={fmtTime(s.hoff)} onChange={(d) => set({ hoff: d * tb })} />
+         </div>
+       </Fold>
+-      <Fold title="Trigger" summary={`${trigText(s.trig)} · ${SWEEP_LABEL[s.sweep]}`} {...fold('trig')}
++      <Fold title={t("Trigger")} summary={`${trigText(s.trig)} · ${SWEEP_LABEL[s.sweep]}`} {...fold('trig')}
+         tail={<Seg size="xs" value={s.trig.src} options={[{ id: 1, label: 'CH1', disabled: !s.ch[0].on }, { id: 2, label: 'CH2', disabled: !s.ch[1].on }]} onChange={(src) => set({ trig: { ...s.trig, src } })} />}
+       >
+         <TriggerBody s={s} set={set} say={say} />
+@@ -366,7 +367,7 @@ function Measurements({ cur, onDrag, onPick }: { cur: React.RefObject<Cur>; onDr
+         <div className="flex items-start gap-2">
+           <div className="min-w-0 flex-1"><MeasTable /></div>
+           <Btn onClick={onPick} title="Choose the readouts shown here (all of them, with their current values)"><ListChecks size={13} /> Measure</Btn>
+-          <Btn onClick={io.resetMeasStats} title="Restart min, max, mean, σ and n (a setting change does it too)"><RotateCcw size={13} /> Reset</Btn>
++          <Btn onClick={io.resetMeasStats} title="Restart min, max, mean, σ and n (a setting change does it too)"><RotateCcw size={13} /> {t("Reset")}</Btn>
+         </div>
+         {fft && <SpectrumReadout />}
+         {cursors !== 'OFF' && (
+diff --git a/src/views/ScopeDecode.tsx b/src/views/ScopeDecode.tsx
+index 00cf9e3..4845652 100644
+--- a/src/views/ScopeDecode.tsx
++++ b/src/views/ScopeDecode.tsx
+@@ -1,3 +1,4 @@
++import { t } from '../language';
+ // The meter's own decoder result (read by io/scope.ts readDecode): a status line, then its events.
+ import { fmtTime } from '../format';
+ import { useDev, type State } from '../store';
+@@ -38,7 +39,7 @@ export function DecodePanel() {
+         <div className="max-h-80 overflow-auto">
+           <table className="font-mono text-xs">
+             <thead className="sticky top-0 bg-panel text-left text-muted">
+-              <tr><th className="pr-3 font-normal">#</th><th className="pr-3 font-normal">Start</th><th className="pr-3 font-normal">Kind</th><th className="pr-3 font-normal">Hex</th><th className="pr-3 font-normal">ASCII</th><th className="font-normal">Flags</th></tr>
++              <tr><th className="pr-3 font-normal">#</th><th className="pr-3 font-normal">{t("Start")}</th><th className="pr-3 font-normal">Kind</th><th className="pr-3 font-normal">Hex</th><th className="pr-3 font-normal">ASCII</th><th className="font-normal">Flags</th></tr>
+             </thead>
+             <tbody>
+               {d!.table!.events.map((e, i) => (
+diff --git a/src/views/ScopeMeas.tsx b/src/views/ScopeMeas.tsx
+index 91f4fa6..c961b80 100644
+--- a/src/views/ScopeMeas.tsx
++++ b/src/views/ScopeMeas.tsx
+@@ -1,3 +1,4 @@
++import { t } from '../language';
+ import { clsx } from 'clsx';
+ import { X } from 'lucide-react';
+ import { useEffect, useRef, useState } from 'react';
+@@ -141,12 +142,12 @@ export function MeasPicker({ onClose }: { onClose: () => void }) {
+   };
+   return (
+     <div className="absolute inset-0 z-20 flex items-start justify-center overflow-auto bg-black/60 p-3" onClick={onClose}>
+-      <div role="dialog" aria-label="Measurements" className="rounded-lg border border-border bg-panel p-3" onClick={(e) => e.stopPropagation()}>
++      <div role="dialog" aria-label={t("Measurements")} className="rounded-lg border border-border bg-panel p-3" onClick={(e) => e.stopPropagation()}>
+         <div className="mb-2 flex items-center justify-between gap-4">
+           <h2 className="text-sm font-semibold">
+             Measurements <span className={clsx('font-normal', full ? 'text-amber' : 'text-muted')}>· {picks.length}/{MEAS_MAX}{full && ': untick one to add another'}</span>
+           </h2>
+-          <button aria-label="Close" onClick={onClose} className="text-muted hover:text-fg"><X size={16} /></button>
++          <button aria-label={t("Close")} onClick={onClose} className="text-muted hover:text-fg"><X size={16} /></button>
+         </div>
+         <table className="font-mono text-xs">
+           <thead>
+diff --git a/src/views/ScopeTrigger.tsx b/src/views/ScopeTrigger.tsx
+index f450301..0148773 100644
+--- a/src/views/ScopeTrigger.tsx
++++ b/src/views/ScopeTrigger.tsx
+@@ -1,3 +1,4 @@
++import { t as translate } from '../language';
+ // The scope trigger panel: Edge and the qualified types (Pulse width, Runt, Rise/fall time, FW.qualTrig).
+ import { decidesHigh, FW, fwHas, isBand, TRIG_TIME, TRIG_TYPES, vdiv, type TrigType, type TrigWhen } from '../device';
+ import { fmtTime, fmtVolt, parseSI } from '../format';
+@@ -53,10 +54,10 @@ export function TriggerBody({ s, set, say }: { s: Scope; set: SetScope; say: (m:
+           <Seg size="xs" value={t.slope} options={[{ id: 'POS', label: pol.pos }, { id: 'NEG', label: pol.neg }]} onChange={(slope) => setT({ slope })} />
+         </Row>
+       )}
+-      <Row label="Sweep">
++      <Row label={translate("Sweep")}>
+         <Seg size="xs" value={s.sweep} options={[...SWEEPS]} onChange={(sweep) => (sweep === 'SING' ? void io.scopeSingle() : set({ sweep }))} />
+       </Row>
+-      {!video && (band ? <BandLevels s={s} setT={setT} /> : <LevelSlider s={s} v={t.level} label="Level" onChange={(level) => setT({ level })} />)}
++      {!video && (band ? <BandLevels s={s} setT={setT} /> : <LevelSlider s={s} v={t.level} label={translate("Level")} onChange={(level) => setT({ level })} />)}
+       {t.type !== 'EDGE' && !video && <TimeCondition t={t} setT={setT} say={say} />}
+       <Slider label="Position" value={t.pos} min={0} max={100} step={0.5} show={`${t.pos.toFixed(1)} %`} onChange={(pos) => setT({ pos })} />
+       <Toggle label="Noise reject" on={t.nrej} onChange={(nrej) => setT({ nrej })} />

@@ -1,6 +1,5 @@
 #include "openosc/measurement/dmm/session.hpp"
 #include "openosc/measurement/dmm/function.hpp"
-#include "openosc/measurement/dmm/ranges.hpp"
 #include "openosc/data/decimal.hpp"
 #include <algorithm>
 #include <cmath>
@@ -18,7 +17,7 @@ Result asTemperature(const Result &packet, const TemperatureSettings &settings, 
     result.currentInput = packet.currentInput;
     result.peerRelative = !thermocouple && packet.peerRelative;
     result.primary = {0, Quantity::Temperature, DataStatus::NoReading};
-    const char *unit = TemperatureUnits::unit(settings.fahrenheit);
+    const char *unit = TemperatureUnits::unit(settings.unit);
     std::strcpy(result.unit, unit);
     std::strcpy(result.rawUnit, unit);
     std::strcpy(result.mainText, "--");
@@ -65,7 +64,7 @@ void Session::configureTemperature(TemperatureSettings settings, uint64_t nowUs)
     if (!settings.valid()) return;
     const bool compensationChanged = settings.source != temperatureSettings_.source || settings.type != temperatureSettings_.type ||
         (settings.source == JunctionSource::Manual && settings.junctionDeciC != temperatureSettings_.junctionDeciC);
-    const bool changed = settings.fahrenheit != temperatureSettings_.fahrenheit || (thermocouple_ && compensationChanged);
+    const bool changed = settings.unit != temperatureSettings_.unit || (thermocouple_ && compensationChanged);
     temperatureSettings_ = settings;
     if (thermocouple_ && !settings.configured()) thermocouple(false, nowUs);
     else if (changed && (thermocouple_ || shown_.primary.quantity == Quantity::Temperature)) resetTemperatureReading(nowUs);
@@ -169,20 +168,6 @@ bool History::column(unsigned index, uint64_t endUs, Column &output) const {
     output = {column, overload};
     return true;
 }
-bool OverloadSettle::skip(const Result &result, bool held) {
-    const bool resistance = result.kind == Kind::Resistance && result.primary.quantity == Quantity::Resistance;
-    unsigned range = NoRange;
-    if (!resistance || !Ranges::current(result, &range)) range = NoRange;
-    const bool settled = range != NoRange && range == previous_;
-    previous_ = range;
-    if (!resistance || held) return false;
-    if (result.primary.status == DataStatus::Overload) { left_ = Skipped; return false; }
-    if (!left_) return false;
-    // A manual range does not hunt, and the range the last packet settled on holds: shown at once.
-    if (result.range == RangeMode::Manual || settled) { left_ = 0; return false; }
-    --left_;
-    return true;
-}
 void Session::reselect() {
     resetStatistics(); // The charge stays: only a confirmed packet of another function resets it.
     settle_.clear();
@@ -223,10 +208,10 @@ bool Session::accept(const uint8_t *packet, size_t bytes, uint64_t timestampUs, 
     // The charge reads the packet itself: the manual HOLD, the hold modes and the local REL only change
     // what is shown. A selection not yet confirmed is not integrated.
     charge_.observe(candidate, timestampUs, !awaiting_ || settles);
-    // After a resistance overload, settling readings are skipped: nothing below sees them (display, hold
+    // After an overload in Ohm, two readings are not shown: nothing below sees them (display, hold
     // mode, statistics, trend). Under HOLD the settling waits, as the factory decodes nothing then.
     if (functionChanged) settle_.clear();
-    if (settle_.skip(candidate, userHold_ || candidate.packetHold)) return true;
+    if (!userHold_ && !candidate.packetHold && settle_.skip(candidate)) return true;
     shown_ = candidate;
     detector_.observe(candidate, {relative_.active() && !functionChanged, candidate.packetHold,
                                   functionPending || (awaiting_ && !settles)});

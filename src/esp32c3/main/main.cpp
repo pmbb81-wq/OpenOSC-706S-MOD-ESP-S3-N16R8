@@ -2,11 +2,17 @@
 #include "network.hpp"
 #include "network_identity.hpp"
 #include "portal.hpp"
-#include "signal_snapshot.hpp"
 #include "openosc/companion/protocol.hpp"
 #include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_sleep.h"
+#include "sdkconfig.h"
+#if CONFIG_IDF_TARGET_ESP32S3
+#include "driver/rtc_io.h"
+#include "esp_heap_caps.h"
+#include "esp_psram.h"
+#include "esp_log.h"
+#endif
 #include "esp_timer.h"
 #include "esp_rom_sys.h"
 #include "nvs_flash.h"
@@ -15,8 +21,10 @@
 #include "ota/web_network.hpp"
 #include "sleep_timer.hpp"
 #include "watchdog.hpp"
+#include "weather.hpp"
 #include "swd/pins.h"
 #include "swd/swd_service.hpp"
+#include <algorithm>
 #include <cstdio>
 #include "freertos/task.h"
 
@@ -41,7 +49,15 @@ uint32_t milliseconds() { return esp_timer_get_time() / 1000; }
         // Avoid repeatedly waking on a held-high SWCLK.
         ESP_ERROR_CHECK(esp_sleep_enable_timer_wakeup(2000000));
     } else {
+#if CONFIG_IDF_TARGET_ESP32S3
+        ESP_ERROR_CHECK(rtc_gpio_init(Receive));
+        ESP_ERROR_CHECK(rtc_gpio_set_direction(Receive, RTC_GPIO_MODE_INPUT_ONLY));
+        ESP_ERROR_CHECK(rtc_gpio_pullup_dis(Receive));
+        ESP_ERROR_CHECK(rtc_gpio_pulldown_en(Receive));
+        ESP_ERROR_CHECK(esp_sleep_enable_ext1_wakeup_io(1ull << Receive, ESP_EXT1_WAKEUP_ANY_HIGH));
+#else
         ESP_ERROR_CHECK(esp_deep_sleep_enable_gpio_wakeup(1ull << Receive, ESP_GPIO_WAKEUP_GPIO_HIGH));
+#endif
     }
     esp_deep_sleep_start();
 }
@@ -86,7 +102,6 @@ void startUart() {
 
 class Controller {
 public:
-    Controller() { trustedScpiHosts_.load(); }
     [[noreturn]] void standalone() {
         if (!network_.initialize()) sleep();
         const bool wifi = network_.mode(Mode::AccessPoint, milliseconds());
@@ -101,12 +116,12 @@ public:
         sleep();
     }
     [[noreturn]] void run(Mode resume, bool developmentBoot) {
-        remote_.initialize();
         const auto boot = milliseconds();
         uint32_t reconnectAt = boot;
         uint32_t lastInputAt = boot;
         uint32_t bridgeActivity = bridge_.activity();
         SleepTimer sleepTimer(boot);
+        weather_.load();
         bool initialized = resume != Mode::Off || developmentBoot;
         bool linked = false;
         if (initialized) {
@@ -132,9 +147,9 @@ public:
                     sleepTimer.activity(now);
                 }
                 if (network_.developmentEnabled()) sleepTimer.stayAwake(now);
-                else sleepTimer.poll(now, network_.idle(), network_.apHasClients() || bluetooth_.connected() ||
-                                     portal_.hasClients() || portal_.updating() || files_.active() || bridge_.session() ||
-                                     (linked && network_.mode() == Mode::Station && remote_.enabled()));
+                else sleepTimer.poll(now, network_.idle(), (linked && weatherEnabled_ && network_.mode() == Mode::Station) || network_.apHasClients() || bluetooth_.connected() ||
+                                     portal_.hasClients() || portal_.updating() || files_.active() || bridge_.session()
+                                     );
                 if (!sleepTimer.pending() && reply_.data[0] == uint8_t(Result::Sleeping)) haveReply_ = false;
             }
             // The agreed speed with no valid frame for a while: back to Baud, where the instrument
@@ -184,6 +199,10 @@ public:
                     if ((!initialized && !network_.initialize()) ||
                         uart_set_pin(Uart, Transmit, Receive, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK)
                         sleep();
+                    // Normal wake initializes NVS at Hello, unlike the OTA resume path above.
+                    // Reconnect only to a saved station network on that first initialization.
+                    if (!initialized && network_.startupMode() == Mode::Station)
+                        network_.mode(Mode::Station, now);
                     linked = initialized = true;
                     sleepTimer.activity(now);
                 }
@@ -233,14 +252,11 @@ public:
                 sleepTimer.activity(now);
             }
             network_.poll(now);
-            const auto ip = network_.ipv4();
-            remote_.poll(linked && remote_.enabled() && network_.mode() == Mode::Station &&
-                         ip && !portal_.updating() && Network::utc());
-            sampleSignal(now);
-            portal_.poll(ip != 0, swdReady());
+            weather_.poll(now, linked && weatherEnabled_ && network_.mode() == Mode::Station &&
+                          network_.ipv4() && Network::utc() && !portal_.updating());
+            portal_.poll(network_.ipv4() != 0, swdReady());
             bluetooth_.poll(now);
         }
-        remote_.poll(false);
         uart_wait_tx_done(Uart, pdMS_TO_TICKS(60) + 1);
         portal_.stop(); bluetooth_.shutdown(); network_.shutdown();
         uart_driver_delete(Uart);
@@ -270,7 +286,6 @@ private:
             SwdService service(bridge_, milliseconds());
             if (checkReadoutProtection && !service.readoutUnprotected()) return false;
             const uint32_t timeout = (network_.idle() ? network_.idle() : 5u) * 60000u;
-            remote_.poll(false);
             portal_.stop();
             bluetooth_.disconnect();
             network_.useDebugPort(true);
@@ -290,27 +305,12 @@ private:
         return true;
     }
 
-    // About once a second, and at once when a link the reading belongs to comes or goes.
-    SignalSnapshot::Reading sampleSignal(uint32_t now) {
-        const auto mode = network_.mode();
-        const bool ble = bluetooth_.enabled();
-        const auto context = SignalSnapshot::context(mode, network_.ipv4(), network_.apHasClients(), ble, bluetooth_.connected());
-        const bool sampleWifi = signal_.takeSample(now, context);
-        auto reading = signal_.load();
-        const auto rssi = bluetooth_.rssi();
-        if (sampleWifi) reading = {network_.signalLevels(), mode, ble};
-        else if (rssi == reading.levels.ble) return reading;
-        reading.levels.ble = rssi;
-        signal_.store(reading);
-        return reading;
-    }
     void status(uint8_t requestFlags) {
         reply_.data[1] = uint8_t(network_.mode());
         reply_.data[2] = network_.flags() | Flag::WifiSettings | (files_.active() ? Flag::FileRequest : 0) |
                          (bluetooth_.enabled() ? Flag::Ble : 0);
         reply_.data[3] = network_.idle();
         reply_.data[4] = network_.count();
-        if ((requestFlags & IncludeScpiSession) && bridge_.session()) reply_.data[4] |= ScpiSession;
         if ((requestFlags & IncludeDevelopment) && network_.developmentAllowed()) {
             reply_.data[4] |= DevelopmentAvailable;
             if (network_.developmentEnabled()) reply_.data[4] |= DevelopmentEnabled;
@@ -325,16 +325,16 @@ private:
         if (requestFlags & IncludeWifiSettings) {
             reply_.data[offset++] = network_.wifiPower();
             if (network_.mode() == Mode::AccessPoint) {
-                const auto size = std::strlen(network_.apPassword());
-                reply_.data[offset++] = size;
+                const auto size = std::min<size_t>(std::strlen(network_.apPassword()), PasswordBytes);
+                reply_.data[offset++] = uint8_t(size);
                 std::memcpy(reply_.data + offset, network_.apPassword(), size);
-                offset += size;
+                offset += unsigned(size);
             }
         }
-        if (requestFlags & IncludeSignalLevels) writeStatusSignals(reply_, offset, sampleSignal(milliseconds()).levels);
-        const auto size = std::strlen(network);
+        // Keep every copy inside the frame even if a future field grows: the name fills only the room left.
+        const auto size = std::min<size_t>(std::strlen(network), sizeof reply_.data - offset);
         std::memcpy(reply_.data + offset, network, size);
-        reply_.size = offset + size;
+        reply_.size = uint8_t(offset + unsigned(size));
     }
     // The instrument's output in a long frame: answered like any request (its reply cached by sequence).
     void stream(SleepTimer &sleepTimer) {
@@ -384,6 +384,7 @@ private:
         case PortalRequest::Action::Time: Network::setUtc(request.epoch); break;
         case PortalRequest::Action::WifiPower: network_.setWifiPower(request.power); break;
         case PortalRequest::Action::ApPassword: network_.setApPassword(request.password, now); break;
+        case PortalRequest::Action::PortalPassword: network_.setPortalPassword(request.password); break;
         case PortalRequest::Action::Development: network_.setDevelopment(request.mode, now); break;
         case PortalRequest::Action::StartSwd: break; // Handled in the main loop with the GPIO link state.
         }
@@ -452,6 +453,11 @@ private:
         case Command::Tcp: ok = r.size == 1 && r.data[0] < 2 && network_.setTcp(r.data[0]); break;
         case Command::Idle: ok = r.size == 1 && network_.setIdle(r.data[0]); break;
         case Command::WifiPower: ok = r.size == 1 && network_.setWifiPower(r.data[0]); break;
+        case Command::Weather:
+            if (r.size != 1 || r.data[0] != 1) { ok = false; break; }
+            weatherEnabled_ = true;
+            weather_.reply(reply_, now, network_.mode() == Mode::Station ? Network::utc() : 0, true);
+            break;
         case Command::Clock:
             put32(reply_.data + 1, Network::utc()); reply_.size = 5; break;
         case Command::FileExchange: files_.exchange(r, reply_); break;
@@ -469,12 +475,11 @@ private:
         if (!ok) reply_.data[0] = uint8_t(Result::Failed);
     }
     Bridge bridge_;
-    ScpiTrustedHosts trustedScpiHosts_;
-    Network network_{bridge_, trustedScpiHosts_};
-    RemoteScpi remote_{bridge_};
+    Network network_{bridge_};
     FileMailbox files_;
-    SignalSnapshot signal_;
-    Portal portal_{network_, files_, remote_, signal_, trustedScpiHosts_};
+    Weather weather_;
+    bool weatherEnabled_ = false;
+    Portal portal_{network_, files_, weather_};
     Bluetooth bluetooth_{bridge_};
     Receiver wire_;
     LongFrame long_{};
@@ -496,12 +501,20 @@ extern "C" void app_main() {
         esp_restart();
     }
     const auto wake = esp_sleep_get_wakeup_cause();
+#if CONFIG_IDF_TARGET_ESP32S3
+    const bool linkWake = wake == ESP_SLEEP_WAKEUP_EXT1;
+    if (linkWake) ESP_ERROR_CHECK(rtc_gpio_deinit(gpio_num_t(COMPANION_SWCLK)));
+    ESP_LOGI("OpenOSC", "S3: PSRAM %u bytes, free %u bytes", (unsigned)esp_psram_get_size(),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+#else
+    const bool linkWake = wake == ESP_SLEEP_WAKEUP_GPIO;
+#endif
     const bool standalone = wake == ESP_SLEEP_WAKEUP_UNDEFINED && recoveryRequested();
     const auto resume = ota::loadWebNetwork();
     if (resume.mode != Mode::Off) ota::clearWebNetwork();
     // A timer wake on a held-high SWCLK leaves the radio off until a power-up or an instrument wake.
-    const bool developmentBoot = (wake == ESP_SLEEP_WAKEUP_UNDEFINED || wake == ESP_SLEEP_WAKEUP_GPIO) && savedDevelopment();
-    if (!standalone && !developmentBoot && resume.mode == Mode::Off && wake != ESP_SLEEP_WAKEUP_GPIO) sleep();
+    const bool developmentBoot = (wake == ESP_SLEEP_WAKEUP_UNDEFINED || linkWake) && savedDevelopment();
+    if (!standalone && !developmentBoot && resume.mode == Mode::Off && !linkWake) sleep();
     static Controller controller;
     if (standalone) controller.standalone();
     startUart();

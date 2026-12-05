@@ -74,6 +74,20 @@ void test_unknown_values_read_as_english() {
     TEST_ASSERT_EQUAL_UINT8(i18n::find("es"), parse(replaced(json, key, "\"language\": \"es\"")).language);
 }
 
+void test_weather_options_round_trip() {
+    Preferences prefs;
+    auto read = parse(encode(prefs));
+    TEST_ASSERT_EQUAL_UINT8(0, read.weatherColor);
+    TEST_ASSERT_EQUAL_UINT8(1, read.weatherSpeed);
+    prefs.weatherColor = Preferences::ClockColorCount;
+    prefs.weatherSpeed = Preferences::WeatherSpeedCount - 1;
+    read = parse(encode(prefs));
+    TEST_ASSERT_EQUAL_UINT8(prefs.weatherColor, read.weatherColor);
+    TEST_ASSERT_EQUAL_UINT8(prefs.weatherSpeed, read.weatherSpeed);
+    prefs.weatherSpeed++;
+    TEST_ASSERT_FALSE(prefs.valid());
+}
+
 void test_invalid_index_is_not_valid() {
     Preferences prefs;
     prefs.language = uint8_t(i18n::LanguageCount);
@@ -85,6 +99,7 @@ int main() {
     RUN_TEST(test_english_is_written_as_older_files);
     RUN_TEST(test_languages_round_trip);
     RUN_TEST(test_unknown_values_read_as_english);
+    RUN_TEST(test_weather_options_round_trip);
     RUN_TEST(test_invalid_index_is_not_valid);
     return UNITY_END();
 }

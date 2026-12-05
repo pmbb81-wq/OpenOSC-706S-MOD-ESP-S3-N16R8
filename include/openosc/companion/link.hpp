@@ -1,6 +1,5 @@
 #pragma once
 #include "openosc/companion/capture_window.hpp"
-#include "openosc/companion/link_recovery.hpp"
 #include "openosc/companion/protocol.hpp"
 #include "openosc/companion/retry.hpp"
 #include "openosc/companion/uart.hpp"
@@ -17,9 +16,8 @@ public:
     struct Status {
         Mode mode = Mode::Off;
         uint8_t flags = 0, idle = 0, networks = 0, wifiPower = 0;
-        bool developmentAvailable = false, developmentEnabled = false, scpiSession = false;
+        bool developmentAvailable = false, developmentEnabled = false;
         uint32_t ip = 0, pin = 0;
-        SignalLevels signals;
         char ssid[SsidBytes + 1]{}, apPassword[PasswordBytes + 1]{};
     };
     bool start();
@@ -33,11 +31,16 @@ public:
     bool captureWaitStarved(uint32_t now) const;
     State state() const { return state_; }
     const Status &status() const { return status_; }
-    SignalLevels signals() const { return state_ == State::On ? status_.signals : SignalLevels{}; }
     const Network *network(unsigned index) const { return index < networkCount_ ? networks_ + index : nullptr; }
     unsigned networkCount() const { return networkCount_; }
     bool scanning() const { return loadingNetworks_ || (status_.flags & Flag::Scanning); }
     uint32_t time(uint32_t now) const;
+    void enableClockSync(bool enabled) { autoClock_ = enabled; }
+    void enableWeather(bool enabled) { weatherEnabled_ = enabled; }
+    bool takeWeather(Frame &frame) {
+        if (!weather_.size) return false;
+        frame = weather_; weather_.size = 0; return true;
+    }
     unsigned revision() const { return revision_; }
     // The notice in the language in force when it is read (a language change applies to it); null: none.
     const char *notice() const;
@@ -64,9 +67,15 @@ private:
     static unsigned streamCapacity(unsigned wireCapacity);
     bool exchangeDue(uint32_t now) const;
     bool fileDue(uint32_t now) const;
+    bool autoClockDue(uint32_t now) const {
+        return autoClock_ && status_.mode == Mode::Station && (status_.flags & Flag::Connected) &&
+               int32_t(now - autoClockAt_) >= 0;
+    }
+    bool weatherDue(uint32_t now) const {
+        return weatherEnabled_ && status_.mode == Mode::Station && (status_.flags & Flag::Connected) &&
+               int32_t(now - weatherAt_) >= 0;
+    }
     bool workDue(uint32_t now) const;
-    bool begin();
-    void restart(InstrumentUsb &usb);
     void pollWire(uint32_t now, bool busWindow, InstrumentUsb &usb, scpi::Engine &engine);
     bool clockDue(uint32_t now) const { return utc_ && uint32_t(now - utcAt_) >= 3600000u; }
     void launch(Command command, const uint8_t *data, unsigned size, uint32_t now);
@@ -88,10 +97,12 @@ private:
     void park();
     Uart uart_;
     CaptureWindow captureWindow_;
-    LinkRecovery recovery_;
     Status status_;
     Network networks_[Networks]{};
-    Frame queued_{}, fileReply_{};
+    Frame queued_{}, fileReply_{}, weather_{};
+    uint32_t weatherAt_ = 0, autoClockAt_ = 0;
+    bool autoClock_ = false;
+    bool weatherEnabled_ = false;
     uint32_t fileAt_ = 0;
     bool preferFiles_ = true;
     uint8_t output_[Wire::Bytes]{}, input_[Stream]{};

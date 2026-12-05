@@ -9,8 +9,9 @@ namespace openosc {
 class WaveformWidget {
 public:
     explicit WaveformWidget(plot::Storage &storage = plot::applicationStorage(),
-                            scope::SpectrumStorage &spectrum = plot::applicationSpectrum())
-        : model_(storage, spectrum) {}
+                            scope::SpectrumStorage &spectrum = plot::applicationSpectrum(),
+                            plot::SecondReference &secondReference = plot::applicationSecondReference())
+        : model_(storage, spectrum, secondReference) {}
     WaveformWidget(const WaveformWidget &) = delete;
     WaveformWidget &operator=(const WaveformWidget &) = delete;
     lv_obj_t *create(lv_obj_t *parent);
@@ -50,7 +51,7 @@ public:
     void counter(const char *text, uint32_t color);
     const char *note() const { return note_ && !lv_obj_is_hidden(note_) ? lv_label_get_text(note_) : ""; } // On show.
     void service(uint32_t now);
-    bool captureReference(unsigned channel);
+    bool captureReference(unsigned channelMask);
     void clearReference();
     void clearHistory();
     void inlineScales(bool enabled) { inlineScales_ = enabled; }

@@ -9,7 +9,7 @@ void Model::reset() {
     valid_ = false;
     previewPositions(nullptr);
     dirty_ = true;
-    reference_ = false;
+    clearReference();
     for (auto &t : storage_.traces)
         t.enabled = false;
     clearHistory();
@@ -34,7 +34,7 @@ void Model::clear() {
     previewPositions(nullptr);
     dirty_ = true;
     xyCount_ = 0;
-    reference_ = false;
+    clearReference();
     clearHistory();
     for (auto &t : storage_.traces)
         t.enabled = false;
@@ -44,7 +44,7 @@ bool Model::configure(const Options &options) {
         return false;
     if (!options_.sameTransform(options)) {
         clearHistory();
-        reference_ = false;
+        clearReference();
     }
     if (options_.peakHold != options.peakHold)
         for (auto &trace : storage_.peaks)
@@ -53,17 +53,10 @@ bool Model::configure(const Options &options) {
     for (unsigned c = 0; c < 2; ++c)
         if (options_.densityHistoryMs(c) != options.densityHistoryMs(c))
             storage_.persistence.restartDensityClock(c); // The new rate starts with the next fade or record.
-    const bool spectrumChanged = options_.spectrum.channel != options.spectrum.channel ||
+    spectrumDirty_ = spectrumDirty_ || options_.spectrum.channel != options.spectrum.channel ||
         options_.spectrum.window != options.spectrum.window || options_.spectrum.removeDc != options.spectrum.removeDc ||
         options_.spectrum.fullRate != options.spectrum.fullRate;
-    // FFT averages (GitHub #335): another count, or another view showing the FFT (FFT, Y-T+FFT, or
-    // either after a view without it), shows its own mean from the current frame.
-    const bool restart = spectrumChanged || options_.spectrum.averages != options.spectrum.averages ||
-        (options.showsSpectrum() && options_.mode != options.mode);
-    spectrumDirty_ = spectrumDirty_ || restart;
-    spectrumRestart_ = spectrumRestart_ || restart;
     options_ = options;
-    if (spectrumCurrent()) updateSpectrumThd(); // A held FFT can show THD immediately.
     // Graded channels in a time view only (X-Y and the FFT keep their own drawing): a change clears.
     const bool time = options.mode == Mode::Time || options.mode == Mode::SpectrumOverlay;
     storage_.persistence.grade(time ? uint8_t(options.channels[0].graded() | options.channels[1].graded() << 1) : 0);
@@ -87,8 +80,7 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     }
     const auto &m = frame.metadata();
     const bool fresh = !valid_ || m.sequence != metadata_.sequence || m.timestampUs != metadata_.timestampUs;
-    // The record's context (what its samples mean); reset adds the plot geometry, which the FFT does not use.
-    bool context = m.samples != metadata_.samples || m.ring != metadata_.ring ||
+    bool reset = width != viewport_.width || height != viewport_.height || m.samples != metadata_.samples || m.ring != metadata_.ring ||
                  m.timebaseNs != metadata_.timebaseNs || m.rolling!=metadata_.rolling ||
                  m.interleaveOffset != metadata_.interleaveOffset || m.interleaveMatch != metadata_.interleaveMatch ||
                  m.samplesPerSecond.numerator != metadata_.samplesPerSecond.numerator ||
@@ -96,12 +88,11 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     for (unsigned c = 0; c < 2; ++c) {
         const auto &a = m.channels[c];
         const auto &b = metadata_.channels[c];
-        context = context || a.enabled != b.enabled || a.calibrated != b.calibrated ||
+        reset = reset || a.enabled != b.enabled || a.calibrated != b.calibrated ||
                 a.millivoltsPerDivision != b.millivoltsPerDivision || a.probeNumerator != b.probeNumerator ||
                 a.probeDenominator != b.probeDenominator || a.voltsPerCode != b.voltsPerCode ||
                 a.zeroCode != b.zeroCode || a.analogPosition != b.analogPosition || a.coupling != b.coupling;
     }
-    bool reset = context || width != viewport_.width || height != viewport_.height;
     const auto &edge = m.triggerEdge, &before = metadata_.triggerEdge; // What the crossing is found for (#34).
     const bool alignment = m.origin != metadata_.origin || m.layout != metadata_.layout ||
                            m.triggered != metadata_.triggered || m.triggerIndex != metadata_.triggerIndex ||
@@ -109,10 +100,6 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
                            edge.channel != before.channel;
     const bool fftMarkerChanged = options_.spectrum.fullRate && !m.triggered && !m.rolling &&
         (m.pretriggerKnown != metadata_.pretriggerKnown || (m.pretriggerKnown && m.pretrigger != metadata_.pretrigger));
-    // The same frame re-read (origin, layout) or a full-rate window placed anew (its trigger) changes
-    // the FFT's input: one calculation replaces the shown result. A plot geometry change does not.
-    const bool spectrumInput = fresh || context || fftMarkerChanged || m.origin != metadata_.origin || m.layout != metadata_.layout ||
-        (options_.spectrum.fullRate && (m.triggered != metadata_.triggered || m.triggerIndex != metadata_.triggerIndex));
     if (!fresh && !dirty_ && !reset && !alignment && !fftMarkerChanged && readoutWidth_ == readoutWidth)
         return true;
     if (!fresh && alignment)
@@ -125,7 +112,7 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     }
     if (reset) {
         clearHistory();
-        reference_ = false;
+        clearReference();
     } else if (fresh && m.rolling) // Each Roll snapshot moves the samples under the columns: no frame average.
         std::memset(storage_.averageValid, 0, sizeof storage_.averageValid);
     // Only for a projection that runs (a new frame, a change): the drawn curve's crossing (GitHub #34).
@@ -137,26 +124,24 @@ bool Model::project(const scope::FrameView &frame, unsigned width, unsigned heig
     readoutWidth_ = uint16_t(readoutWidth);
     metadata_ = m;
     statistics_.sourceReads = statistics_.columns = 0;
-    projectedDivisions_ = PlotFrame::verticalDivisions(square);
     for (unsigned c = 0; c < 2; ++c)
-        if (!axes_[c].configure(m.channels[c], options_.channels[c], height, projectedDivisions_)) {
+        if (!axes_[c].configure(m.channels[c], options_.channels[c], height, PlotFrame::verticalDivisions(square))) {
             clear();
             return false;
         }
-    spectrumDirty_ = spectrumDirty_ || spectrumInput;
+    spectrumDirty_ = spectrumDirty_ || fresh || reset || alignment || fftMarkerChanged;
     if (fresh && held_) resetAdaptive(); // A record taken while held (Single) has no stream behind it.
     bool success = true;
     if (options_.mode == Mode::XY) success = projectXY(frame);
     else if (options_.mode != Mode::Spectrum) success = projectTime(frame, fresh, now, cache);
     if (options_.mode == Mode::Spectrum || options_.mode == Mode::SpectrumOverlay)
-        success = success && projectSpectrum(frame, spectrumDirty_, fresh && !context); // A repaint never counts twice.
+        success = success && projectSpectrum(frame,spectrumDirty_);
     storage_.persistence.resize(width,height);
     storage_.persistence.advance(now, options_.persistenceMs);
     if (!success) {
         clear();
         return false;
     }
-    positionOffsets_[0] = positionOffsets_[1] = 0;
     // Fresh records only: a repaint or a held view never counts again (GitHub #85).
     if ((options_.persistenceMs || storage_.persistence.graded(0) || storage_.persistence.graded(1)) && fresh &&
         options_.mode!=Mode::Spectrum) accumulate(now);
@@ -189,18 +174,21 @@ void Model::trigger(scope::Channel channel, double codes) {
 }
 bool Model::previewPositions(const scope::FrameMetadata *next) {
     const bool time = options_.mode == Mode::Time || options_.mode == Mode::SpectrumOverlay;
+    const int divisions = PlotFrame::verticalDivisions(options_.usesSquareGrid());
     bool changed = false;
     for (unsigned c = 0; c < 2; ++c) {
         int16_t offset = 0;
         if (valid_ && time && next) {
             const auto &shown = metadata_.channels[c];
             const auto &target = next->channels[c];
-            if (shown.enabled && target.enabled && shown.calibrated && target.calibrated &&
-                shown.calibrationCrc == target.calibrationCrc && shown.coupling == target.coupling &&
-                shown.millivoltsPerDivision == target.millivoltsPerDivision && shown.voltsPerCode == target.voltsPerCode &&
-                shown.probeNumerator == target.probeNumerator && shown.probeDenominator == target.probeDenominator) {
-                const int position = Axis::base(target) + options_.channels[c].positionPermille - 500;
-                offset = Axis::positionOrigin(position, viewport_.height, projectedDivisions_) - axes_[c].origin;
+            if (target.analogPosition != shown.analogPosition && shown.enabled && target.enabled &&
+                shown.calibrated && target.calibrated && shown.calibrationCrc == target.calibrationCrc &&
+                shown.coupling == target.coupling && shown.millivoltsPerDivision == target.millivoltsPerDivision &&
+                shown.voltsPerCode == target.voltsPerCode && shown.probeNumerator == target.probeNumerator &&
+                shown.probeDenominator == target.probeDenominator) {
+                const int digital = options_.channels[c].positionPermille - 500;
+                offset = Axis::positionOrigin(Axis::base(target) + digital, viewport_.height, divisions) -
+                         Axis::positionOrigin(Axis::base(shown) + digital, viewport_.height, divisions);
             }
         }
         changed |= offset != positionOffsets_[c];
@@ -215,12 +203,31 @@ bool Model::cursorLines(const CursorOptions &cursors) {
     options_.cursors = cursors;
     return true;
 }
-bool Model::captureReference(unsigned channel) {
-    if (!valid_ || (options_.mode != Mode::Time && options_.mode != Mode::SpectrumOverlay) || channel > 1 || !storage_.traces[channel].enabled)
-        return false;
-    storage_.reference = storage_.traces[channel];
-    referenceOffset_ = positionOffset(channel);
-    reference_ = true;
+const Trace &Model::reference(unsigned c, Trace &scratch) const {
+    if (!c) return storage_.reference;
+    scratch.zero = secondReference_.zero;
+    scratch.enabled = true;
+    for (unsigned x = 0; x < viewport_.width; ++x) {
+        const auto point = secondReference_.points[x];
+        scratch.columns[x] = {point, point, point, point};
+    }
+    return scratch;
+}
+bool Model::captureReference(unsigned mask) {
+    if (!valid_ || (options_.mode != Mode::Time && options_.mode != Mode::SpectrumOverlay) || !mask || mask > 3) return false;
+    for (unsigned c = 0; c < 2; ++c)
+        if ((mask & (1U << c)) && !storage_.traces[c].enabled) return false;
+    for (unsigned c = 0; c < 2; ++c) {
+        if (!(mask & (1U << c))) continue;
+        const auto &trace = storage_.traces[c];
+        if (c) {
+            secondReference_.zero = trace.zero;
+            for (unsigned x = 0; x < viewport_.width; ++x)
+                secondReference_.points[x] = trace.columns[x].first;
+        } else storage_.reference = trace;
+        referenceOffsets_[c] = positionOffset(c);
+    }
+    referenceMask_ |= mask;
     return true;
 }
 } // namespace openosc::plot

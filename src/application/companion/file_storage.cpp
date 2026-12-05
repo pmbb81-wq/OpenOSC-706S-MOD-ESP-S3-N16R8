@@ -1,8 +1,10 @@
 #include "openosc/companion/file_storage.hpp"
 #include "openosc/storage/open_readers.hpp"
+#include "openosc/storage/directories.hpp"
 #include "openosc/storage/font_pack_file.hpp"
 #include "openosc/ui/external_fonts/external_fonts.hpp"
 #include "lvgl.h"
+#include "openosc/settings/theme.hpp"
 #include <algorithm>
 #include <cstring>
 #include <new>
@@ -50,6 +52,9 @@ bool validPath(const char *path, bool rootAllowed) {
 namespace {
 FileStorage *workspace = nullptr;
 bool ready = false, mayWrite = false;
+void *themeOwner = nullptr;
+ThemeApply themeApply = nullptr;
+LcdBrightness lcdBrightness = nullptr;
 }
 bool releaseFileStorage() {
     if (!workspace) return true;
@@ -63,24 +68,40 @@ bool suspendFileStorage() {
     ready = mayWrite = false;
     return releaseFileStorage();
 }
-void serviceFileStorage(uint32_t now, bool mounted, bool mayModify) {
+void serviceFileStorage(uint32_t now, bool mounted, bool mayModify, void *owner, ThemeApply apply, LcdBrightness brightness) {
+    themeOwner = owner;
+    lcdBrightness = brightness;
     if (!mounted) {
         suspendFileStorage();
         return;
     }
     ready = true;
     mayWrite = mayModify;
+    themeApply = apply;
     if (workspace && workspace->expired(now)) releaseFileStorage();
 }
 void answerFileStorage(const Frame &request, Frame &reply, uint32_t now) {
     reply = {};
     if (request.size < 3 || !request.data[1]) return;
+    if (request.data[2] == uint8_t(Operation::LcdBrightness)) {
+        const bool write = request.size == 4;
+        uint8_t value = write ? request.data[3] : 0;
+        auto result = Status::Busy;
+        if (request.size > 4 || (write && !files::brightnessChoice(value))) result = Status::Invalid;
+        else if (lcdBrightness && (!write || ready)) result = lcdBrightness(themeOwner, &value, write);
+        reply.size = result == Status::Ok ? 3 : 2;
+        reply.data[0] = request.data[1];
+        reply.data[1] = uint8_t(result);
+        reply.data[2] = value;
+        return;
+    }
     // Storage lives in the GUI heap only for an active request or transfer.
-    if (ready && !workspace && request.data[2] == uint8_t(Operation::Path)) {
+    if (ready && !workspace && (request.data[2] == uint8_t(Operation::Path) ||
+        request.data[2] == uint8_t(Operation::ThemeUpload) || request.data[2] == uint8_t(Operation::ThemeDefault))) {
         if (void *memory = lv_malloc(sizeof(FileStorage))) workspace = new (memory) FileStorage;
     }
     if (workspace && ready) {
-        workspace->admission(mayWrite);
+        workspace->admission(mayWrite, themeOwner, themeApply);
         workspace->answer(request, reply, now);
         if (request.data[2] == uint8_t(Operation::Close) && !releaseFileStorage()) reply.data[1] = uint8_t(Status::Io);
     } else {
@@ -103,6 +124,7 @@ bool FileStorage::close() {
         closed = removed == FR_OK || removed == FR_NO_FILE;
     }
     download_ = upload_ = openDirectory_ = staged_ = false;
+    themeUpload_ = false;
     pathSize_[0] = pathSize_[1] = 0;
     entry_.fname[0] = 0;
     return closed;
@@ -145,9 +167,14 @@ FileStorage::Status FileStorage::next(Frame &reply) {
 FileStorage::Status FileStorage::beginUpload(uint32_t bytes) {
     if (!mayModify_ || upload_ || download_ || openDirectory_) return Status::Busy;
     FILINFO info;
-    const auto found = f_stat(path_[0], &info);
-    if (found == FR_OK) return Status::Exists;
-    if (found != FR_NO_FILE) return status(found);
+    if (themeUpload_) {
+        const auto ready = storage::ensureDirectory(Root);
+        if (ready != FR_OK) return status(ready);
+    } else {
+        const auto found = f_stat(path_[0], &info);
+        if (found == FR_OK) return Status::Exists;
+        if (found != FR_NO_FILE) return status(found);
+    }
     // Only this service creates this hidden staging file. Reclaim it after a power failure.
     const auto removed = f_unlink(Stage);
     if (removed != FR_OK && removed != FR_NO_FILE) return status(removed);
@@ -163,6 +190,7 @@ FileStorage::Status FileStorage::finishUpload() {
     const auto closed = f_close(&file_);
     if (closed != FR_OK) return status(closed);
     upload_ = false;
+    if (themeUpload_) return apply_(owner_, Stage);
     const auto result = f_rename(Stage, path_[0]);
     if (result == FR_OK) staged_ = false;
     return status(result);
@@ -180,7 +208,20 @@ FileStorage::Status FileStorage::perform(Operation op, const uint8_t *data, unsi
         path_[slot][offset] = 0;
         return Status::Ok;
     }
-    if (!pathSize_[0] || !validPath(path_[0], op == Operation::List || op == Operation::Next || op == Operation::Name))
+    if (op == Operation::ThemeDefault) {
+        if (size) return Status::Invalid;
+        return mayModify_ && apply_ && !upload_ && !download_ && !openDirectory_ ? apply_(owner_, nullptr) : Status::Busy;
+    }
+    if (op == Operation::ThemeUpload) {
+        if (size != 4 || !get32(data) || get32(data) > ThemeParser::MaxBytes) return Status::Invalid;
+        if (!apply_ || upload_ || download_ || openDirectory_) return Status::Busy;
+        themeUpload_ = true;
+        const auto result = beginUpload(get32(data));
+        if (result != Status::Ok) themeUpload_ = false;
+        return result;
+    }
+    if (themeUpload_ && op == Operation::ThemeCommit) return size ? Status::Invalid : finishUpload();
+    if (!(themeUpload_ && op == Operation::Write) && (!pathSize_[0] || !validPath(path_[0], op == Operation::List || op == Operation::Next || op == Operation::Name)))
         return Status::Invalid;
     switch (op) {
     case Operation::List:
@@ -217,7 +258,7 @@ FileStorage::Status FileStorage::perform(Operation op, const uint8_t *data, unsi
         left_ -= done;
         return Status::Ok;
     }
-    case Operation::Commit: return size ? Status::Invalid : finishUpload();
+    case Operation::Commit: return (size || themeUpload_) ? Status::Invalid : finishUpload();
     case Operation::MakeDirectory: case Operation::Remove: case Operation::Rename:
         if (size || openDirectory_ || download_ || upload_) return Status::Invalid;
         if (!mayModify_ || storage::openReaders) return Status::Busy;
