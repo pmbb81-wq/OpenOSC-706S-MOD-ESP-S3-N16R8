@@ -11,6 +11,8 @@ Opis rodzimego firmware (oscyloskop, multimetr, generator, Bode, dekodery, SCPI)
 * **Multimetr ZT‑706S** — osobne przełączniki kodu paskowego i kodu SMD rezystora w menu Wyświetlacz. Kod paskowy ma cztery pełne paski o wysokości 22 pikseli i kontrastowy obrys. Oznaczenie SMD jest szacowane na podstawie pomiaru.
  <img width="314" height="242" alt="obraz" src="https://github.com/user-attachments/assets/85f20658-e716-4a22-9eb8-08b86abe0bc5" />
 
+<img width="319" height="242" alt="obraz" src="https://github.com/user-attachments/assets/11945856-6971-4075-bdcf-266371cd9513" />
+
 * 
 * **Oscyloskop** — poprawki przepełnienia stosu przy rysowaniu persystencji i śladów referencyjnych. Licznik częstotliwości w trybie Auto pokazuje do dwóch szarych cyfr pomocnych w obserwacji dryftu.
 * **RGB LED na ESP32‑S3** — sterowanie pojedynczą diodą na GPIO48, wybór koloru i jasności oraz trzy animacje demo.
