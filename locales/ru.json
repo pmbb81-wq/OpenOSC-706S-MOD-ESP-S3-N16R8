@@ -146,6 +146,8 @@
             "full": "Размер цифр показаний",
             "short": "Размер цифр"
         },
+        "settings_resistor_smd": "Маркировка SMD резистора",
+        "settings_resistor_bands": "Цветовые полосы резистора",
         "settings_high_voltage_warning": "Красный от 100 В",
         "settings_dmm_remember_function": "DMM: запоминать функцию",
         "settings_auto_key": "Клавиша AUTO",

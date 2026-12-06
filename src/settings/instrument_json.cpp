@@ -348,6 +348,8 @@ bool InstrumentJson::parse(JsonObjectConst scope, JsonObjectConst meter, Prefere
         !choice(scope, "factory_record_format", s.factoryRecordFormat, factoryRecordFormats) ||
         !choice(meter, "display", output.meter.display, displays) ||
         !boolean(meter, "large_reading", output.meter.largeReading) ||
+        !boolean(meter, "resistor_smd", output.meter.resistorSmd) ||
+        !boolean(meter, "resistor_bands", output.meter.resistorBands) ||
         !boolean(meter, "high_voltage_warning", output.meter.highVoltageWarning) ||
         !boolean(meter, "remember_function", output.meterRememberFunction) ||
         !boolean(meter, "statistics", output.meter.statistics) || !boolean(meter, "bar_graph", output.meter.bar) ||
@@ -522,6 +524,8 @@ void InstrumentJson::encode(JsonObject scope, JsonObject meter, const Preference
     keys["f4_hold"] = shortcuts[unsigned(s.keys.destination())];
     if (s.keys.keepZoom) keys["keep_zoom"] = true;
     encodeBode(scope, values.bode);
+    if (values.meter.resistorSmd) meter["resistor_smd"] = true;
+    if (values.meter.resistorBands) meter["resistor_bands"] = true;
     meter["high_voltage_warning"] = values.meter.highVoltageWarning;
     meter["display"] = displays[values.meter.display]; meter["statistics"] = bool(values.meter.statistics); meter["bar_graph"] = bool(values.meter.bar);
     meter["large_reading"] = values.meter.largeReading;

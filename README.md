@@ -6,6 +6,15 @@ Opis rodzimego firmware (oscyloskop, multimetr, generator, Bode, dekodery, SCPI)
 
 ---
 
+## Wydanie v1.1
+
+* **Multimetr ZT‑706S** — osobne przełączniki kodu paskowego i kodu SMD rezystora w menu Wyświetlacz. Kod paskowy ma cztery pełne paski o wysokości 22 pikseli i kontrastowy obrys. Oznaczenie SMD jest szacowane na podstawie pomiaru.
+* **Oscyloskop** — poprawki przepełnienia stosu przy rysowaniu persystencji i śladów referencyjnych. Licznik częstotliwości w trybie Auto pokazuje do dwóch szarych cyfr pomocnych w obserwacji dryftu.
+* **RGB LED na ESP32‑S3** — sterowanie pojedynczą diodą na GPIO48, wybór koloru i jasności oraz trzy animacje demo.
+* **Alarm napięcia ZOYI** — podwójne czerwone błyski powyżej 100 V DC (wartość bezwzględna) lub od 220 V AC / AC VFC. Wymaga otwartej karty RGB LED i aktywnego SCPI WebSocket. Miganie wygasa po utracie odczytu. Zgaszona dioda nie potwierdza braku napięcia.
+
+[Pliki wydania v1.1](https://github.com/pmbb81-wq/OpenOSC-706S-MOD-ESP-S3-N16R8/releases/tag/v1.1) obejmują obraz `.OSC` dla miernika z zainstalowanym OpenOSC Recovery, obraz `-PANEL.bin` do OTA modułu, pełny obraz `-PANEL-USB.bin` do pierwszej instalacji ESP32‑S3 i sumy SHA‑256. Numer wydania forka to **v1.1**, a urządzenia nadal raportują wersję firmware **0.23.0**.
+
 ## 1. Co to jest
 
 Zestaw trzech współpracujących elementów:

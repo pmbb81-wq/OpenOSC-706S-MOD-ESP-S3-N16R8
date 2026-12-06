@@ -75,6 +75,8 @@
         "settings_menu_contrast": "Kontrast menu",
         "settings_appearance": "Wygląd",
         "settings_reading_digits_size": "Rozmiar cyfr",
+        "settings_resistor_smd": "Kod SMD rezystora",
+        "settings_resistor_bands": "Kod paskowy rezystora",
         "settings_high_voltage_warning": "Czerwony odczyt od 100 V",
         "settings_dmm_remember_function": "Zapamiętaj funkcję DMM",
         "settings_auto_key": "Klawisz AUTO",

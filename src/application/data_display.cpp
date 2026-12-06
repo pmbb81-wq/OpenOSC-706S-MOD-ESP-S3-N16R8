@@ -253,14 +253,16 @@ void ApplicationController::displayData(uint32_t now) {
         view_.scopeGenerator(data_.generator().snapshot(), captureHalved);
         {
             const auto &options = view_.waveform().options();
-            char text[40];
+            char text[48];
             // A new clock profile or Scope entry (counterEpoch_) starts the mean again (S13). The profile as
             // read above on its last change (clockMode_), not an RCC read every pass.
             const auto counters = data_.scopeCounters();
             const unsigned source = options.counter.source ? options.counter.source - 1U : 0;
             const auto estimate = options.counter.estimate && view_.waveform().model().hasFrame()
                 ? plot::CounterEstimate::of(counters.channels[source], readouts_.shown(), source) : plot::CounterEstimate::Value{};
-            counterText_.update(counters, options.counter, text, sizeof text, clockMode_ | counterEpoch_ << 8, estimate);
+            const auto background = view_.waveform().palette().background;
+            const uint32_t tailColor = (background & 0x808080) == 0x808080 ? 0x555555 : 0xa0a0a0;
+            counterText_.update(counters, options.counter, text, sizeof text, clockMode_ | counterEpoch_ << 8, estimate, tailColor);
             const bool room = options.mode == plot::Mode::Time; // X-Y and FFT label that corner.
             view_.waveform().counter(room ? text : "", view_.waveform().palette().channel(source));
         }
@@ -321,7 +323,7 @@ void ApplicationController::displayData(uint32_t now) {
                                           &prefs_.meter.shownAppearance(), word, bool(prefs_.meter.bar),
                                           data_.meterLogger().active() || data_.meterSession().recording(),
                                           selecting, &meter.charge(), prefs_.meter.barUnit, prefs_.meter.largeReading, meter.trendTime(data_.nowUs()),
-                                          prefs_.meter.highVoltageWarning};
+                                          prefs_.meter.highVoltageWarning, prefs_.meter.resistorBands, prefs_.meter.resistorSmd};
             view_.multimeter(shownReading(meter, selecting), meter.holding(), status, context);
             lastMeterSelecting_ = selecting;
             lastMeterSequence_ = meter.displayed().sequence;

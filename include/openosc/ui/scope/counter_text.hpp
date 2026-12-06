@@ -23,7 +23,7 @@ public:
     // context: what the readings depend on besides the options (the caller's clock profile and Scope
     // entry, plan S13): a change starts the mean again, as a new channel, average or correction does.
     void update(const scope::CounterSnapshot &snapshot, const CounterOptions &o, char *out, size_t size, uint32_t context = 0,
-                CounterEstimate::Value estimate = {}) {
+                CounterEstimate::Value estimate = {}, uint32_t tailColor = 0) {
         if (!size) return;
         out[0] = 0;
         if (!o.valid() || !o.source) { reset(); return; }
@@ -68,7 +68,20 @@ public:
         stepKnown_ = true;
         const int decade = int(std::floor(std::log10(f)));
         const int digits = r.timed ? TimedDigits : MaximumDigits;
-        format(f, std::clamp(step_, decade - (digits - 1), decade), digits, "", out, size, finest); // At least one digit.
+        int base = std::max(finest, std::clamp(step_, decade - (digits - 1), decade));
+        if (uint64_t(std::llround(f / std::pow(10.0, base))) >= power(unsigned(digits))) ++base;
+        const int extended = std::max(finest, base - 2);
+        if (tailColor && extended < base) {
+            char full[32];
+            format(f, extended, digits + 2, "", full, sizeof full, finest);
+            const char *unit = full;
+            while ((*unit >= '0' && *unit <= '9') || *unit == '.') ++unit;
+            const char *tail = unit - std::min<int>(base - extended, int(unit - full));
+            const int n = std::snprintf(out, size, "%.*s#%06lx %.*s#%s", int(tail - full), full,
+                                        static_cast<unsigned long>(tailColor & 0xffffff), int(unit - tail), tail, unit);
+            if (n > 0 && size_t(n) < size) return;
+        }
+        format(f, base, digits, "", out, size, finest);
     }
     // f rounded to a whole number of 10^step Hz (step >= finest), at most `digits` digits after rounding
     // (a carry into the next decade drops one), in Hz, kHz or MHz, trailing zeros kept.

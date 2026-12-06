@@ -203,16 +203,6 @@ bool Model::cursorLines(const CursorOptions &cursors) {
     options_.cursors = cursors;
     return true;
 }
-const Trace &Model::reference(unsigned c, Trace &scratch) const {
-    if (!c) return storage_.reference;
-    scratch.zero = secondReference_.zero;
-    scratch.enabled = true;
-    for (unsigned x = 0; x < viewport_.width; ++x) {
-        const auto point = secondReference_.points[x];
-        scratch.columns[x] = {point, point, point, point};
-    }
-    return scratch;
-}
 bool Model::captureReference(unsigned mask) {
     if (!valid_ || (options_.mode != Mode::Time && options_.mode != Mode::SpectrumOverlay) || !mask || mask > 3) return false;
     for (unsigned c = 0; c < 2; ++c)

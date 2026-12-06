@@ -26,6 +26,7 @@ void MeterSummary::create(lv_obj_t *parent, lv_obj_t *metaParent, lv_obj_t *over
     range_ = label(meta, "", 58);
     reference_ = label(meta, "", 150);
     secondary_ = label(overParent ? overParent : meta, "", 80);
+    lv_obj_add_event_cb(secondary_, drawBands, LV_EVENT_DRAW_MAIN_END, this);
     relative_ = label(meta, "", 150);
     static constexpr TextId names[Columns] = {TextId::StatisticMinimum, TextId::StatisticMaximum, TextId::StatisticAverage};
     for (unsigned c = 0; c < Columns; ++c) {
@@ -99,10 +100,10 @@ void MeterSummary::flowMeta() {
     }
     lv_obj_set_pos(relative_, rowRight_ - relative, second);
     lv_obj_set_size(relative_, std::max(1, relative), MetaLine);
-    const int secondary = *lv_label_get_text(secondary_) ? textWidth(secondary_) : 0;
+    const int secondary = *lv_label_get_text(secondary_) ? textWidth(secondary_) + (bandsVisible_ ? BandWidth : 0) + (*smd_ ? SmdWidth : 0) : 0;
     const int secondaryX = secondaryCentred_ ? secondaryLeft_ + (secondaryRight_ - secondaryLeft_ - secondary) / 2 : secondaryRight_ - secondary;
     lv_obj_set_pos(secondary_, secondaryX, secondaryY_);
-    lv_obj_set_size(secondary_, std::max(1, secondary), MetaLine);
+    lv_obj_set_size(secondary_, std::max(1, secondary), secondaryHeight());
 }
 namespace {
 // "250 Ω", "2.5 kΩ", "60 µF": the reading's unit signs, spaced from the number.
@@ -151,7 +152,8 @@ void MeterSummary::statisticText(double value, Quantity quantity, Statistic &out
 }
 int MeterSummary::textWidth(lv_obj_t *label) {
     lv_point_t size;
-    lv_text_get_size(&size, lv_label_get_text(label), lv_obj_get_style_text_font(label, LV_PART_MAIN), 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&size, lv_label_get_text(label), lv_obj_get_style_text_font(label, LV_PART_MAIN), 0, 0, LV_COORD_MAX,
+                     lv_label_get_recolor(label) ? LV_TEXT_FLAG_RECOLOR : LV_TEXT_FLAG_NONE);
     return size.x;
 }
 // A column of MIN/MAX/AVG's row (both faces, as on the dial): the name and the value side by side,
@@ -197,6 +199,9 @@ void MeterSummary::palette(const MeterLook &look) {
     Elements::textColor(relative_, look.color(MeterRole::Range));
     font(relative_, look.text(MeterRole::Range, CompactFont));
     Elements::textColor(secondary_, look.color(MeterRole::Secondary));
+    const auto bg = look.color(MeterRole::Background);
+    const unsigned luminance = 3 * ((bg >> 16) & 255) + 6 * ((bg >> 8) & 255) + (bg & 255);
+    bandOutline_ = luminance < 1280 ? 0xf0f0f0 : 0x343434;
     font(reference_, look.text(MeterRole::Range, CompactFont));
     font(secondary_, look.text(MeterRole::Secondary, CompactFont));
     font(range_, look.text(MeterRole::Mode, CompactFont));
@@ -204,12 +209,54 @@ void MeterSummary::palette(const MeterLook &look) {
     for (unsigned c = 0; c < Columns; ++c) centre(c);
     bar_.palette(look.palette);
 }
+void MeterSummary::drawBands(lv_event_t *event) {
+    const auto &self = *static_cast<const MeterSummary *>(lv_event_get_user_data(event));
+    if (!self.bandsVisible_ && !*self.smd_) return;
+    lv_area_t box;
+    lv_obj_get_coords(self.secondary_, &box);
+    auto *layer = lv_event_get_layer(event);
+    const int x = box.x1, y = (box.y1 + box.y2) / 2;
+    const auto rect = [layer](const lv_area_t &area, uint32_t color, int radius = 0) {
+        lv_draw_rect_dsc_t d;
+        lv_draw_rect_dsc_init(&d);
+        d.bg_opa = LV_OPA_COVER;
+        d.bg_color = lv_color_hex(color);
+        d.radius = radius;
+        lv_draw_rect(layer, &d, &area);
+    };
+    const int top = box.y1 + 1, bottom = top + BandHeight - 1;
+    if (self.bandsVisible_) {
+        rect({x, y, x + 65, y + 1}, self.bandOutline_);
+        rect({x + 5, top - 1, x + 60, bottom + 1}, self.bandOutline_, 3);
+        rect({x + 6, top, x + 59, bottom}, 0xe7d6b6, 2);
+        constexpr int starts[] = {11, 22, 33, 48};
+        for (unsigned i = 0; i < 4; ++i)
+            rect({x + starts[i], top, x + starts[i] + 6, bottom}, self.bands_[i]);
+    }
+    if (*self.smd_) {
+        const int left = x + (self.bandsVisible_ ? BandWidth : 0);
+        rect({left, top, left + 61, bottom}, 0xb9c3cf, 2);
+        const lv_area_t body{left + 6, top, left + 55, bottom};
+        rect(body, 0x141619, 2);
+        lv_draw_label_dsc_t d;
+        lv_draw_label_dsc_init(&d);
+        d.font = Elements::font(14);
+        d.color = lv_color_hex(0xffffff);
+        d.align = LV_TEXT_ALIGN_CENTER;
+        d.text = self.smd_;
+        d.text_local = 1;
+        const int textY = top + (BandHeight - d.font->line_height) / 2;
+        const lv_area_t line{body.x1, textY, body.x2, textY + d.font->line_height - 1};
+        lv_draw_label(layer, &d, &line);
+    }
+}
 void MeterSummary::visible(bool value) {
     lv_obj_set_hidden(root_, !value);
     for (auto *label : {range_, reference_, relative_, secondary_}) lv_obj_set_hidden(label, !value || compact_); // Compact: on the dial.
 }
 void MeterSummary::update(const dmm::Result &result, const dmm::Statistics *statistics, uint32_t accent,
-                          double reference, bool relative, bool peerRelative, const char *charge, const char *primaryUnit) {
+                          double reference, bool relative, bool peerRelative, const char *charge, const char *primaryUnit,
+                          const char *bandValue, const uint32_t *bands, const char *smd) {
     const double offset = relative ? reference : 0;
     if (const auto resolution = dmm::Resolution::of(result); resolution.valid()) {
         resolution_ = resolution;
@@ -217,7 +264,26 @@ void MeterSummary::update(const dmm::Result &result, const dmm::Statistics *stat
     }
     const bool temperature = result.primary.quantity == Quantity::Temperature;
     char frequency[sizeof result.secondaryText + 1];
-    bool changed = Elements::setText(secondary_, secondaryLabel(result, charge, frequency, sizeof frequency));
+    const bool showBands = bands && bandValue;
+    if (!smd) smd = "";
+    const bool showSmd = *smd;
+    const bool smdChanged = std::strcmp(smd_, smd) != 0;
+    const bool visibilityChanged = bandsVisible_ != showBands || bool(*smd_) != showSmd;
+    if (smdChanged) {
+        std::snprintf(smd_, sizeof smd_, "%s", smd);
+        lv_obj_invalidate(secondary_);
+    }
+    if (visibilityChanged) {
+        bandsVisible_ = showBands;
+        lv_obj_set_style_pad_left(secondary_, (showBands ? BandWidth : 0) + (showSmd ? SmdWidth : 0), 0);
+        lv_obj_set_style_pad_top(secondary_, showBands || showSmd ? (BandHeight + 2 - MetaLine) / 2 : 0, 0);
+    }
+    if (showBands && (visibilityChanged || std::memcmp(bands_, bands, sizeof bands_) != 0)) {
+        std::memcpy(bands_, bands, sizeof bands_);
+        lv_obj_invalidate(secondary_);
+    }
+    bool changed = Elements::setText(secondary_, showBands ? bandValue : showSmd ? " " : secondaryLabel(result, charge, frequency, sizeof frequency));
+    changed |= visibilityChanged;
     if (relative) {
         char value[sizeof(Statistic::number) + sizeof(Statistic::unit)], text[48];
         if (temperature) {

@@ -97,7 +97,8 @@ public:
     bool needsFrame() const { return dirty_; }
     bool hasFrame() const { return valid_; }
     bool hasReference(unsigned c) const { return referenceMask_ & (1U << c); }
-    const Trace &reference(unsigned c, Trace &scratch) const;
+    const Trace &firstReference() const { return storage_.reference; }
+    const int16_t *secondReferencePoints() const { return secondReference_.points; }
     int referenceOffset(unsigned c) const { return referenceOffsets_[c]; }
     unsigned xyCount() const { return xyCount_; }
     bool agePersistence(uint32_t now);

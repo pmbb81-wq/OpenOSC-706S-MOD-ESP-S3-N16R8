@@ -160,6 +160,8 @@ void ApplicationController::applySettings(const Preferences &chosen, uint32_t no
     prefs_.clockIndicator = chosen.clockIndicator; // Shown or hidden on the next display pass.
     prefs_.meter.largeReading = chosen.meter.largeReading;
     prefs_.meter.highVoltageWarning = chosen.meter.highVoltageWarning;
+    prefs_.meter.resistorBands = chosen.meter.resistorBands;
+    prefs_.meter.resistorSmd = chosen.meter.resistorSmd;
     prefs_.meterRememberFunction = chosen.meterRememberFunction;
     // Swap CH1/CH2: relabelled at once, a held record included; no capture, option or readout changes.
     prefs_.swapChannels = chosen.swapChannels; view_.channelView(plot::ChannelView{prefs_.swapChannels != 0});

@@ -20,7 +20,7 @@ enum class SettingsAction : uint8_t {
     MeasurementWake, // Settings > Power > Wake on measurement (GitHub #169): Off, DMM, Scope or Both.
     Captures, ClearCaptures, // Settings > Files & USB > Waveforms and Clear waveforms (GitHub #186).
     Companion,
-    MeterReadingSize, HighVoltageWarning,
+    MeterReadingSize, HighVoltageWarning, ResistorBands, ResistorSmd,
     MeterRememberFunction, KeepScopeZoom,
     Language // Settings > Language: the user interface's language (i18n), in each language's own name.
 };

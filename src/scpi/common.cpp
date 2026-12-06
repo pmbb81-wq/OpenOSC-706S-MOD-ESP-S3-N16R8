@@ -1,6 +1,9 @@
 #include "openosc/scpi/engine.hpp"
 #include "openosc/data/decimal.hpp"
 #include "openosc/platform/input.hpp"
+#if defined(__arm__)
+#include "openosc/platform/diagnostics.hpp"
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -29,6 +32,19 @@ bool Engine::common(const Command &c) {
     } else if (match("SYSTem:ERRor") || match("SYSTem:ERRor:NEXT")) {
         if (!c.query) error(-109); else { const auto code = errors_.pop(); reply("%d,\"%s\"", code, ErrorQueue::message(code)); }
     } else if (match("SYSTem:VERSion")) { if (c.query) reply("1999.0"); else error(-109); }
+#if defined(__arm__)
+    else if (match("SYSTem:BOOT:DIAGnostics")) {
+        if (!c.query || *c.argument) error(-108, c.query);
+        else if (!usbSession()) error(-203, true);
+        else {
+            const auto &d = boot_diagnostics;
+            reply("%08lx,%lu,%lu,%08lx,%08lx,%08lx,%08lx,%lu",
+                  (unsigned long)d.resetFlags, (unsigned long)d.lastCause, (unsigned long)d.lastSource,
+                  (unsigned long)d.lastPc, (unsigned long)d.lastLr, (unsigned long)d.lastCfsr,
+                  (unsigned long)d.lastHfsr, (unsigned long)d.lastDetail);
+        }
+    }
+#endif
     else if (match("SYSTem:REMote")) {
         if (c.query) reply("%u", backend_.remote());
         else { bool value; if (boolean(c, value) && !backend_.remote(value)) error(-221); }

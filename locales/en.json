@@ -160,6 +160,8 @@
         "settings_menu_contrast": "Menu contrast",
         "settings_appearance": "Appearance",
         "settings_reading_digits_size": "Reading digits size",
+        "settings_resistor_smd": "Resistor SMD marking",
+        "settings_resistor_bands": "Resistor color bands",
         "settings_high_voltage_warning": "Red reading from 100 V",
         "settings_dmm_remember_function": "DMM: remember function",
         "settings_auto_key": "AUTO key",

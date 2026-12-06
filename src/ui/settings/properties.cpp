@@ -66,7 +66,7 @@ PropertyKind SettingsProperties::kind(unsigned row) const {
     if (CalibrationRows::handles(entry.action)) return calibration_.kind(entry.action);
     switch (entry.action) {
     case Action::ClockTime: case Action::Brightness: case Action::BatteryGain: case Action::BatteryOffset: return PropertyKind::Number;
-    case Action::SwapChannels: case Action::MeterRememberFunction: case Action::HighVoltageWarning: case Action::KeepScopeZoom: return PropertyKind::Toggle;
+    case Action::SwapChannels: case Action::MeterRememberFunction: case Action::ResistorBands: case Action::ResistorSmd: case Action::HighVoltageWarning: case Action::KeepScopeZoom: return PropertyKind::Toggle;
     case Action::ShowFps: case Action::ClockIndicator: case Action::PanDirection: case Action::MenuLeftKey: case Action::MenuContrast: case Action::HoldTime:
     case Action::BatteryDisplay: case Action::RunProfile: case Action::BufferSize:
     case Action::ClockZone: case Action::ClockSaver: case Action::SaverStyle: case Action::ClockFont: case Action::ClockSize: case Action::ClockColor: case Action::WeatherColor: case Action::WeatherSpeed:
@@ -83,7 +83,7 @@ unsigned SettingsProperties::options(unsigned row) const {
     switch (action(row)) {
     case Action::Language: return i18n::languageCount();
     case Action::ShowFps: return 3;
-    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterReadingSize: case Action::MeterRememberFunction: case Action::HighVoltageWarning: return 2;
+    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterReadingSize: case Action::MeterRememberFunction: case Action::ResistorBands: case Action::ResistorSmd: case Action::HighVoltageWarning: return 2;
     case Action::PanDirection: case Action::MenuLeftKey: case Action::KeepScopeZoom: return 2;
     case Action::MenuContrast: return MenuContrastCount;
     case Action::HoldTime: return 3;
@@ -118,6 +118,8 @@ unsigned SettingsProperties::option(unsigned row) const {
     case Action::ShowFps: return prefs_.showFps;
     case Action::ClockIndicator: return prefs_.clockIndicator;
     case Action::MeterReadingSize: return prefs_.meter.largeReading;
+    case Action::ResistorSmd: return prefs_.meter.resistorSmd;
+    case Action::ResistorBands: return prefs_.meter.resistorBands;
     case Action::HighVoltageWarning: return prefs_.meter.highVoltageWarning;
     case Action::MeterRememberFunction: return prefs_.meterRememberFunction;
     case Action::KeepScopeZoom: return prefs_.scope.keys.keepZoom;
@@ -161,7 +163,7 @@ void SettingsProperties::optionName(unsigned row, unsigned index, char *output, 
     case Action::MeterReadingSize: text(index ? TextId::ReadingLarge : TextId::ReadingNormal); break;
     case Action::MenuLeftKey: text(index ? TextId::LeftKeyStep : TextId::Back); break;
     case Action::MenuContrast: text(MenuContrastNames[index % MenuContrastCount]); break;
-    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterRememberFunction: case Action::HighVoltageWarning: case Action::KeepScopeZoom:
+    case Action::ClockIndicator: case Action::SwapChannels: case Action::MeterRememberFunction: case Action::ResistorBands: case Action::ResistorSmd: case Action::HighVoltageWarning: case Action::KeepScopeZoom:
     case Action::TooltipUsage: case Action::TooltipUnavailable: case Action::TooltipProgress:
     case Action::TooltipDone: case Action::TooltipAdvisory: text(index ? TextId::On : TextId::Off); break;
     case Action::HoldTime: { static constexpr const char *holds[] = {"1 s", "1.5 s", "2 s"}; std::snprintf(output, capacity, "%s", holds[index % 3]); break; }
@@ -315,6 +317,8 @@ bool SettingsProperties::choose(unsigned row, unsigned index) {
     case Action::ShowFps: prefs_.showFps = index; break;
     case Action::ClockIndicator: prefs_.clockIndicator = index; break;
     case Action::MeterReadingSize: prefs_.meter.largeReading = index != 0; break;
+    case Action::ResistorSmd: prefs_.meter.resistorSmd = index != 0; break;
+    case Action::ResistorBands: prefs_.meter.resistorBands = index != 0; break;
     case Action::HighVoltageWarning: prefs_.meter.highVoltageWarning = index != 0; break;
     case Action::MeterRememberFunction: prefs_.meterRememberFunction = index != 0; break;
     case Action::KeepScopeZoom: prefs_.scope.keys.keepZoom = index != 0; break;

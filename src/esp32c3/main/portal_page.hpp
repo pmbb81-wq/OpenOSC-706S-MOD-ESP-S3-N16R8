@@ -11,7 +11,7 @@ inline constexpr char SettingsStart[] = R"html(
 <a href="#network">Wi-Fi</a><a href="#weather">Pogoda</a><a href="#services">Services</a><a href="#files">Files</a><a href="#firmware">ESP32 Update</a>
 )html"
 #if CONFIG_IDF_TARGET_ESP32S3
-R"html(<a href="/themes">Themes</a> <a href="/live-lcd">Live LCD</a> <a href="/battery-soc">Battery SoC</a> <a href="/motherboard">PC-Laptop Motherboard</a>)html"
+R"html(<a href="/themes">Themes</a> <a href="/live-lcd">Live LCD</a> <a href="/battery-soc">Battery SoC</a> <a href="/motherboard">PC-Laptop Motherboard</a> <a href="/rgb-led">RGB LED</a>)html"
 #endif
 #if CONFIG_IDF_TARGET_ESP32S3 && !OPENOSC_PANEL_BUNDLE
 R"html(<a href="/dmm" lang="pl">Panel multimetru</a>)html"

@@ -67,7 +67,7 @@ public:
     // main digits (MeterText::unit's form; null or empty: none shown).
     void update(const dmm::Result &result, const dmm::Statistics *statistics, uint32_t accent,
                 double reference = 0, bool relative = false, bool peerRelative = false, const char *charge = nullptr,
-                const char *primaryUnit = nullptr);
+                const char *primaryUnit = nullptr, const char *bandValue = nullptr, const uint32_t *bands = nullptr, const char *smd = nullptr);
     void bar(const dmm::Result &result, DataStatus status, uint32_t accent,
              const dmm::RelativeReading *relative = nullptr, dmm::TemperatureAxis *axis = nullptr) {
         bar_.update(result, status, accent, relative, axis);
@@ -77,6 +77,7 @@ public:
     lv_obj_t *statisticName(unsigned column) const { return names_[column]; }
     lv_obj_t *rangeMode() const { return range_; } // AUTO / MANUAL (tests).
     lv_obj_t *secondary() const { return secondary_; } // The secondary reading, the AC frequency (tests).
+    int secondaryHeight() const { return bandsVisible_ || *smd_ ? BandHeight + 2 : MetaLine; }
     lv_obj_t *reference() const { return reference_; } // The range ("6.6 V", "Temperature") (tests).
     lv_obj_t *relativeReference() const { return relative_; } // "REL ref 1.234 V", empty without REL (tests).
     const MeterBar &barGraph() const { return bar_; } // Its numbers (tests).
@@ -97,6 +98,11 @@ private:
     int metaY_ = 0, statsY_ = 0, originX_ = 0, rowY_ = 0, rowHeight_ = MetaHeight, rowBaseline_ = 0, rowRight_ = Width, metaLeft_ = Width;
     int secondaryLeft_ = 0, secondaryRight_ = Width, secondaryY_ = 0;
     bool secondaryCentred_ = false;
+    static constexpr int BandWidth = 72, BandHeight = 22, SmdWidth = 66;
+    static void drawBands(lv_event_t *event);
+    uint32_t bands_[4]{}, bandOutline_ = 0;
+    bool bandsVisible_ = false;
+    char smd_[8]{};
     lv_obj_t *root_ = nullptr, *range_ = nullptr, *secondary_ = nullptr;
     lv_obj_t *names_[Columns] = {}, *values_[Columns] = {};
     MeterBar bar_;

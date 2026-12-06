@@ -70,6 +70,8 @@ struct MeterPreferences {
     static_assert(MeterFunctionCount < 256);
     uint8_t rangeFunction = MeterFunctionCount;
     bool highVoltageWarning = true;
+    bool resistorBands = false;
+    bool resistorSmd = false;
     // Per-element overrides over palette and face (Measurement > Appearance); none: the base look.
     // The reading's font override, when set, is the reading's face; Default: `face`.
     MeterAppearance appearance;

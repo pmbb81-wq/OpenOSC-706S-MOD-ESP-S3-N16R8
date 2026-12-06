@@ -194,6 +194,8 @@
             "full": "Tamaño de dígitos de lectura",
             "short": "Tamaño de dígitos"
         },
+        "settings_resistor_smd": "Código SMD del resistor",
+        "settings_resistor_bands": "Bandas del resistor",
         "settings_high_voltage_warning": "Lectura roja desde 100 V",
         "settings_dmm_remember_function": "DMM: recordar función",
         "settings_auto_key": "Tecla AUTO",

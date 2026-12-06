@@ -31,6 +31,8 @@ constexpr SettingsEntry display[] = {
     {TextId::SettingsAppearance, Action::None, Page::Appearance},
     {TextId::SettingsReadingDigitsSize, Action::MeterReadingSize},
     {TextId::SettingsHighVoltageWarning, Action::HighVoltageWarning},
+    {TextId::SettingsResistorBands, Action::ResistorBands},
+    {TextId::SettingsResistorSmd, Action::ResistorSmd},
     {TextId::SettingsDmmRememberFunction, Action::MeterRememberFunction},
     {TextId::Back, Action::Back},
 };

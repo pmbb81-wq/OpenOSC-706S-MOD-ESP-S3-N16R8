@@ -68,6 +68,17 @@ void Painter::xy(const Point *points, unsigned count, uint32_t color, uint8_t op
     Path path(layer_, area_, color, opacity, width, model_.statistics());
     xyGeometry(points, count, style, path);
 }
+// Draw the stored points directly, with no full Trace reconstruction on the render stack.
+__attribute__((noinline)) void Painter::drawSecondReference(uint32_t color) {
+    auto origin = area_;
+    origin.y1 += model_.referenceOffset(1);
+    Path path(layer_, origin, color, 190, 1, model_.statistics());
+    const auto *points = model_.secondReferencePoints();
+    for (unsigned x = 0; x < model_.viewport().width; ++x) {
+        if (points[x] == Missing) path.gap();
+        else path.vertex(x, points[x]);
+    }
+}
 void Painter::traces() {
     const auto &o = model_.options();
     const auto &s = model_.storage();
@@ -83,10 +94,10 @@ void Painter::traces() {
     }
     for (unsigned c = 0; c < 2; ++c)
         if (model_.hasReference(c)) {
-            Trace scratch;
-            const unsigned color = model_.options().referenceColors[c];
-            trace(model_.reference(c, scratch), color ? Options::ReferenceColors[color] : palette_.reference,
-                  190, 1, Style::Vectors, model_.referenceOffset(c), true);
+            const unsigned choice = o.referenceColors[c];
+            const uint32_t color = choice ? Options::ReferenceColors[choice] : palette_.reference;
+            if (c) drawSecondReference(color);
+            else trace(model_.firstReference(), color, 190, 1, Style::Vectors, model_.referenceOffset(c), true);
         }
     // Each layer back to front: the selected channel last, over the other.
     const auto order = model_.traceOrder();

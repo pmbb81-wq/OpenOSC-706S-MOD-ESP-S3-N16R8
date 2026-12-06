@@ -110,6 +110,8 @@
         "settings_menu_contrast": "菜单对比度",
         "settings_appearance": "外观",
         "settings_reading_digits_size": "读数字号",
+        "settings_resistor_smd": "贴片电阻标记",
+        "settings_resistor_bands": "电阻色环",
         "settings_high_voltage_warning": "100 V 起读数显示为红色",
         "settings_dmm_remember_function": "DMM：恢复上次功能",
         "settings_auto_key": "AUTO 键",

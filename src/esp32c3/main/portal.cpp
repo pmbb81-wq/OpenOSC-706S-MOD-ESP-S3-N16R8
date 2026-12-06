@@ -13,6 +13,7 @@
 #include "live_lcd.hpp"
 #include "battery_soc.hpp"
 #include "motherboard.hpp"
+#include "rgb_led.hpp"
 #endif
 #if CONFIG_IDF_TARGET_ESP32S3 && !OPENOSC_PANEL_BUNDLE
 #include "dmm_page.hpp"
@@ -65,6 +66,8 @@ esp_err_t Portal::redirect(httpd_req_t *req, httpd_err_code_t) {
 esp_err_t Portal::serve(httpd_req_t *req) {
     if (!portalAuthorized(req, network_.portalPassword())) return portalChallenge(req);
 #if CONFIG_IDF_TARGET_ESP32S3
+    if (req->method == HTTP_GET && web::themePath(req->uri, "/rgb-led")) return web::rgbLedPage(req);
+    if (req->method == HTTP_GET && web::themePath(req->uri, "/rgb-led/state")) return web::rgbLedState(req, false);
     if (req->method == HTTP_GET && web::themePath(req->uri, "/motherboard")) {
         httpd_resp_set_type(req, "text/html; charset=utf-8");
         return httpd_resp_send(req, web::Motherboard, sizeof web::Motherboard - 1);
@@ -126,6 +129,7 @@ esp_err_t Portal::serve(httpd_req_t *req) {
     }
     if (!httpSameOrigin(req)) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid origin");
 #if CONFIG_IDF_TARGET_ESP32S3
+    if (web::themePath(req->uri, "/rgb-led/state")) return web::rgbLedState(req, true);
     if (web::themePath(req->uri, "/themes/apply")) {
         if (req->content_len) {
             constexpr size_t MaxThemeBytes = 10240;
@@ -300,7 +304,7 @@ void Portal::poll(bool up, bool swdReady) {
     if (server_) return;
     static constexpr const char *Paths[] = {
 #if CONFIG_IDF_TARGET_ESP32S3
-        "/themes", "/themes/preview", "/themes/json", "/themes/archive.js", "/themes/apply", "/live-lcd", "/battery-soc", "/motherboard",
+        "/themes", "/themes/preview", "/themes/json", "/themes/archive.js", "/themes/apply", "/live-lcd", "/battery-soc", "/motherboard", "/rgb-led", "/rgb-led/state",
 #endif
         "/", "/mode", "/join", "/services", "/development", "/swd", "/time", "/tx-power", "/ap-password", "/portal", "/files", "/update", "/update/recovery", "/update/status", "/weather", "/weather/city", "/weather/interval",
 #if CONFIG_IDF_TARGET_ESP32S3 || OPENOSC_PANEL_BUNDLE
@@ -312,6 +316,9 @@ void Portal::poll(bool up, bool swdReady) {
     };
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.max_uri_handlers = std::size(Paths) + 3; // GET and POST for brightness, plus POST for weather interval
+#if CONFIG_IDF_TARGET_ESP32S3
+    ++config.max_uri_handlers; // POST /rgb-led/state
+#endif
     config.lru_purge_enable = true;
     config.recv_wait_timeout = 4;
     config.stack_size = 6144;
@@ -326,7 +333,7 @@ void Portal::poll(bool up, bool swdReady) {
     if (httpd_start(&server_, &config) != ESP_OK) return;
     for (const char *path : Paths) {
         httpd_uri_t route{};
-        const bool read = !std::strcmp(path, "/motherboard") || !std::strcmp(path, "/battery-soc") || !std::strcmp(path, "/live-lcd") || !std::strcmp(path, "/themes") || !std::strcmp(path, "/themes/preview") || !std::strcmp(path, "/themes/json") || !std::strcmp(path, "/themes/archive.js") || !std::strcmp(path, "/") || !std::strcmp(path, "/dmm") ||
+        const bool read = !std::strcmp(path, "/rgb-led") || !std::strcmp(path, "/rgb-led/state") || !std::strcmp(path, "/motherboard") || !std::strcmp(path, "/battery-soc") || !std::strcmp(path, "/live-lcd") || !std::strcmp(path, "/themes") || !std::strcmp(path, "/themes/preview") || !std::strcmp(path, "/themes/json") || !std::strcmp(path, "/themes/archive.js") || !std::strcmp(path, "/") || !std::strcmp(path, "/dmm") ||
             !std::strcmp(path, "/update/status") || !std::strcmp(path, "/weather/city") ||
             !std::strcmp(path, "/weather/interval") || !std::strncmp(path, "/panel", 6);
         route.uri = path; route.method = read ? HTTP_GET : HTTP_POST;
@@ -345,6 +352,12 @@ void Portal::poll(bool up, bool swdReady) {
     interval.uri = "/weather/interval"; interval.method = HTTP_POST;
     interval.handler = request; interval.user_ctx = this;
     if (httpd_register_uri_handler(server_, &interval) != ESP_OK) { stop(); return; }
+#if CONFIG_IDF_TARGET_ESP32S3
+    httpd_uri_t led{};
+    led.uri = "/rgb-led/state"; led.method = HTTP_POST;
+    led.handler = request; led.user_ctx = this;
+    if (httpd_register_uri_handler(server_, &led) != ESP_OK) { stop(); return; }
+#endif
     httpd_register_err_handler(server_, HTTPD_404_NOT_FOUND, redirect);
     files_.online(true);
 }

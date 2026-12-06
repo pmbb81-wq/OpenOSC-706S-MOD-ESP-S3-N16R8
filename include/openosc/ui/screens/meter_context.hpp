@@ -23,5 +23,7 @@ struct MeterContext {
     bool largeReading = true;
     uint64_t nowUs = 0; // The packets' clock: the trend's window ends here.
     bool highVoltageWarning = true;
+    bool resistorBands = false;
+    bool resistorSmd = false;
 };
 } // namespace openosc::ui

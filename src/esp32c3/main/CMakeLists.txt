@@ -6,10 +6,11 @@ if(OPENOSC_COMPANION_RECOVERY)
         INCLUDE_DIRS "." "../../../include" REQUIRES ${common_requires})
 else()
     if(IDF_TARGET STREQUAL "esp32s3")
-        list(APPEND common_requires esp_psram)
+        list(APPEND common_requires esp_psram esp_driver_rmt)
+        set(s3_sources "rgb_led.cpp")
     endif()
     idf_component_register(
-        SRCS ${common_sources} "main.cpp" "network.cpp" "portal.cpp" "file_portal.cpp" "bluetooth.cpp"
+        SRCS ${common_sources} ${s3_sources} "main.cpp" "network.cpp" "portal.cpp" "file_portal.cpp" "bluetooth.cpp"
              "scpi_websocket.cpp" "weather.cpp"
              "swd/dap_probe.cpp" "swd/swd_service.cpp" "swd/arm/DAP.c" "swd/arm/SW_DP.c"
         INCLUDE_DIRS "." "../../../include" "swd" "swd/arm"

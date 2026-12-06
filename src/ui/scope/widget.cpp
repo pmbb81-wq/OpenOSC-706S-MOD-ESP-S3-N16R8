@@ -30,6 +30,7 @@ lv_obj_t *WaveformWidget::create(lv_obj_t *parent) {
     lv_label_set_long_mode(note_, LV_LABEL_LONG_MODE_DOTS);
     lv_obj_set_hidden(note_, true);
     counter_ = lv_label_create(object_);
+    lv_label_set_recolor(counter_, true);
     lv_obj_remove_style_all(counter_);
     lv_obj_set_style_text_font(counter_, ui::Elements::font(14), 0);
     lv_obj_set_style_bg_opa(counter_, LV_OPA_70, 0);

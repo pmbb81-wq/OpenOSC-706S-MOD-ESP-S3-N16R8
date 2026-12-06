@@ -2,6 +2,8 @@
 #include "openosc/i18n/text.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cmath>
+#include "openosc/ui/scope/format.hpp"
 #include "openosc/ui/format/meter.hpp"
 #include "openosc/ui/components/meter_reading.hpp"
 #include "openosc/ui/components/function_icon.hpp"
@@ -18,6 +20,58 @@
 namespace openosc::ui {
 namespace {
 constexpr unsigned Mode = unsigned(MeasurementMode::Multimeter);
+bool resistorBands(double ohms, char *text, size_t capacity, uint32_t (&stripes)[4]) {
+    if (!std::isfinite(ohms) || ohms < 0.095 || ohms > 91e9) return false;
+    constexpr unsigned preferred[] = {10,11,12,13,15,16,18,20,22,24,27,30,33,36,39,43,47,51,56,62,68,75,82,91};
+    constexpr unsigned colors[] = {0x181818,0x864823,0xed4e49,0xf29537,0xf7dd4c,0x52bb72,0x5891ef,
+                                   0xad68d8,0x9ca3af,0xffffff,0xd8ae50,0xc0c8d0};
+    unsigned bands = 10;
+    int multiplier = -2;
+    double nominal = 0.1, error = std::abs(ohms - nominal);
+    double factor = 0.01;
+    for (int power = -2; power <= 9; ++power, factor *= 10) {
+        for (const unsigned digits : preferred) {
+            const double value = digits * factor;
+            const double distance = std::abs(value - ohms);
+            if (distance < error) { error = distance; nominal = value; bands = digits; multiplier = power; }
+        }
+        if (preferred[0] * factor > ohms) break;
+    }
+    const unsigned factorColor = multiplier < 0 ? unsigned(9 - multiplier) : unsigned(multiplier);
+    char value[24];
+    if (!plot::Format::quantity(nominal, "Ω", value, sizeof value, 2)) return false;
+    stripes[0] = colors[bands / 10];
+    stripes[1] = colors[bands % 10];
+    stripes[2] = colors[factorColor];
+    stripes[3] = colors[10];
+    const int written = std::snprintf(text, capacity, "~%s ±5%%", value);
+    return written > 0 && size_t(written) < capacity;
+}
+
+// Infer a numeric marking from the measured value, keeping up to three significant digits.
+void smdMark(double ohms, char (&code)[8]) {
+    if (!std::isfinite(ohms) || ohms < 0 || ohms >= 1e12) return;
+    if (ohms < 100) {
+        const unsigned scale = ohms < 10 ? 100 : 10;
+        const unsigned rounded = unsigned(std::round(ohms * scale));
+        if (rounded < 100 * scale) {
+            unsigned whole = rounded / scale, fraction = rounded % scale;
+            if (!rounded) std::snprintf(code, sizeof code, "0");
+            else if (!fraction && whole >= 10) std::snprintf(code, sizeof code, "%u0", whole);
+            else if (!fraction) std::snprintf(code, sizeof code, "%uR0", whole);
+            else if (scale == 100 && fraction % 10 == 0) std::snprintf(code, sizeof code, "%uR%u", whole, fraction / 10);
+            else std::snprintf(code, sizeof code, "%uR%0*u", whole, scale == 100 ? 2 : 1, fraction);
+            return;
+        }
+    }
+    unsigned power = 0;
+    while (ohms >= 999.5 && power < 9) { ohms /= 10; ++power; }
+    const unsigned digits = unsigned(std::round(ohms));
+    if (digits >= 1000) return;
+    if (digits % 10 == 0 && power < 9) std::snprintf(code, sizeof code, "%u%u", digits / 10, power + 1);
+    else std::snprintf(code, sizeof code, "%03u%u", digits, power);
+}
+
 // Rows from a line's top to its baseline, and to the top of its capitals.
 int baseline(const lv_font_t *font) { return font->line_height - font->base_line; }
 int capTop(const lv_font_t *font) {
@@ -203,7 +257,8 @@ void MeterScreen::centre() {
     int bottom = ink ? readingBaseline_ - glyph.ofs_y : readingBaseline_;
     auto *secondary = summary.secondary();
     if (*lv_label_get_text(secondary)) // Its ink ends on its baseline (digits and units: no descenders).
-        bottom = readingBaseline_ + SecondaryGap + baseline(lv_obj_get_style_text_font(secondary, LV_PART_MAIN));
+        bottom = readingBaseline_ + SecondaryGap + std::max(summary.secondaryHeight(),
+                    baseline(lv_obj_get_style_text_font(secondary, LV_PART_MAIN)));
     const int from = signY_ + FunctionIcon::Height, to = readingBottom_;
     const int shift = (from + to - top - bottom) / 2;
     if (lv_obj_get_style_y(label, LV_PART_MAIN) != readingY_ + shift) lv_obj_set_y(label, readingY_ + shift);
@@ -438,9 +493,17 @@ void MeterScreen::update(const dmm::Result &result, bool held, DataStatus status
     // MIN/MAX/AVG may leave out a unit the live reading shows beside its digits.
     const char *sharedUnit = state == DataStatus::Ok && !lv_obj_is_hidden(elements.get(ElementId::Unit))
                                  ? shownUnit : nullptr;
+    char bands[32];
+    uint32_t stripes[4];
+    const bool resistance = !analog_ && status == DataStatus::Ok && state == DataStatus::Ok &&
+                            !relative && !result.peerRelative && result.kind == dmm::Kind::Resistance;
+    const bool showBands = resistance && context.resistorBands && resistorBands(result.primary.si, bands, sizeof bands, stripes);
+    char smd[8]{};
+    if (resistance && context.resistorSmd) smdMark(result.primary.si, smd);
     host_.meterSummary().update(result, context.display != 2 && (context.showStatistics || context.display == 1) ? statistics : nullptr,
-                                look_.color(MeterRole::Mode), reference, relative, result.peerRelative, charge, sharedUnit);
-    centre(); // With the AC frequency's line now known.
+                                look_.color(MeterRole::Mode), reference, relative, result.peerRelative, charge, sharedUnit,
+                                showBands ? bands : nullptr, showBands ? stripes : nullptr, smd);
+    centre(); // With the secondary line now known.
     meta(); // Its texts may have changed width.
     if (analog_) { // The range mode and the range under the dial's unit.
         auto &summary = host_.meterSummary();
