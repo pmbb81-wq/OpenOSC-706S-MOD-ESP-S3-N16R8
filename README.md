@@ -9,6 +9,9 @@ Opis rodzimego firmware (oscyloskop, multimetr, generator, Bode, dekodery, SCPI)
 ## Wydanie v1.1
 
 * **Multimetr ZT‑706S** — osobne przełączniki kodu paskowego i kodu SMD rezystora w menu Wyświetlacz. Kod paskowy ma cztery pełne paski o wysokości 22 pikseli i kontrastowy obrys. Oznaczenie SMD jest szacowane na podstawie pomiaru.
+ <img width="314" height="242" alt="obraz" src="https://github.com/user-attachments/assets/85f20658-e716-4a22-9eb8-08b86abe0bc5" />
+
+* 
 * **Oscyloskop** — poprawki przepełnienia stosu przy rysowaniu persystencji i śladów referencyjnych. Licznik częstotliwości w trybie Auto pokazuje do dwóch szarych cyfr pomocnych w obserwacji dryftu.
 * **RGB LED na ESP32‑S3** — sterowanie pojedynczą diodą na GPIO48, wybór koloru i jasności oraz trzy animacje demo.
 * **Alarm napięcia ZOYI** — podwójne czerwone błyski powyżej 100 V DC (wartość bezwzględna) lub od 220 V AC / AC VFC. Wymaga otwartej karty RGB LED i aktywnego SCPI WebSocket. Miganie wygasa po utracie odczytu. Zgaszona dioda nie potwierdza braku napięcia.
